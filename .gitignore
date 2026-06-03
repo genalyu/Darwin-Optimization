@@ -1,0 +1,119 @@
+# =============================================
+# CoMAS - .gitignore
+# =============================================
+
+# ---- IDE / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# ---- Python basics ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+.eggs/
+dist/
+build/
+sdist/
+wheels/
+*.manifest
+*.spec
+
+# ---- Virtual environments ----
+.env
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# ---- Jupyter / IPython ----
+.ipynb_checkpoints/
+profile_default/
+ipython_config.py
+
+# ---- Type checkers / linters ----
+.mypy_cache/
+.dmypy.json
+.pyre/
+.pytype/
+
+# ---- Tests / coverage ----
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+coverage.xml
+*.cover
+.pytest_cache/
+.hypothesis/
+
+# ---- Logs ----
+*.log
+pip-log.txt
+
+# =============================================
+# Project-specific
+# =============================================
+
+# ---- Training outputs ----
+saves/
+results/
+
+# ---- Model checkpoints ----
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+checkpoint/
+checkpoints/
+
+# ---- DeepSpeed artifacts ----
+zero_pp_rank_*
+zero_pp_lp_rank_*
+latest
+zero_to_fp32.py
+
+# ---- Ray ----
+ray_results/
+ray-session-*/
+/tmp/ray/
+
+# ---- Weights & Biases ----
+wandb/
+wandb-media/
+wandb-*.wandb
+
+# ---- TensorBoard ----
+runs/
+tb_logs/
+
+# ---- Hydra outputs ----
+outputs/
+multirun/
+
+# ---- vLLM ----
+vllm_cache/
+.vllm/
+
+# ---- NCCL / distributed debug ----
+nccl_debug.txt
+*.nccl_log
+
+# ---- Misc temp files ----
+*.tmp
+*.bak
+*.orig
+history.json
+tests/
