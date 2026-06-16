@@ -1,6 +1,7 @@
 import ray
 import torch
 import numpy as np
+from tqdm import tqdm
 from ray.util.placement_group import placement_group
 
 from marti.models.vllm.engine import create_vllm_engines
@@ -10,8 +11,10 @@ from marti.trainers.ppo.critic import CriticModelRayActor
 from marti.trainers.ppo.prime import PrimeModelRayActor
 from marti.trainers.ppo.saliency import SaliencyModelRayActor
 from marti.helpers.common import get_tokenizer
+from marti.helpers.distributed.distributed_sampler import ResumableRandomSampler
 from marti.worlds.multi_agent_world import MultiAgentWorld, Samples
 from marti.controllers.base_controller import BaseController, Agent, generate_samples_remote
+from marti.evolution.ecosystem import EvolutionaryEcosystem
 
 
 class MultiAgentController(BaseController):
@@ -53,9 +56,22 @@ class MultiAgentController(BaseController):
         self.agent_list = self._init_agents_parallel() if self.args.parallel_loading else self._init_agents_sequential()
 
         self.num_agents = len(self.agent_list)
-        
+
         # create samples maker
         self.world = MultiAgentWorld(strategy=self.strategy, agents=[agent.get_metadata() for agent in self.agent_list], shared_tokenizer=self.shared_tokenizer)
+
+        # Initialize evolutionary ecosystem if enabled
+        self.evolution = None
+        if getattr(self.args, "evolution_enabled", False):
+            # Build populations config from agent configs
+            populations_config = self._build_populations_config()
+            self.evolution = EvolutionaryEcosystem(
+                strategy=self.strategy,
+                args=self.args,
+                populations_config=populations_config,
+                tokenizer=self.shared_tokenizer,
+            )
+            print(f"[Evolution] Ecosystem initialized with {len(populations_config)} populations")
 
     def _init_agents_sequential(self):
         agents = []
@@ -408,14 +424,14 @@ class MultiAgentController(BaseController):
 
         sharded_data_refs = [[None for _ in range(world_size)] for _ in range(self.num_agents)]
 
-        # Compute cross-agent statistics for REINFORCE* advantage
+        # Compute REINFORCE* advantages (three-level hierarchical normalization)
         if self.args.advantage_estimator == "reinforce_star":
             for rank in range(world_size):
                 if self.credit_model is None or steps <= self.args.warmup_steps_for_credit:
                     shared_data = all_results[rank]
                 else:
                     shared_data = all_results_with_rewards[rank]
-                self._compute_cross_agent_stats(shared_data)
+                self._compute_reinforce_star_advantages(shared_data)
 
         # Create samples for each agent from samples.info
         for rank in range(world_size):
@@ -477,86 +493,145 @@ class MultiAgentController(BaseController):
             for agent in self.agent_list:
                 batch_vllm_engine_call(agent.vllm_engines, command)
 
-    def _compute_cross_agent_stats(self, shared_data):
+    def _compute_reinforce_star_advantages(self, shared_data):
         """
-        Compute cross-agent mean response advantage per task.
+        Compute REINFORCE* three-level hierarchical advantages.
 
-        For the REINFORCE* agent-level component:
-          adv_agent(t, a) = mean_s[adv_resp(t, a, s)] - mean_a'[mean_s[adv_resp(t, a', s)]]
+        L3: adv3 = (r - mean(r)) / std(r)
+            Scope: same (task, agent) group of k responses
+        L2: adv2 = (adv3 - mean(adv3)) / std(adv3)
+            Scope: same task, all agents' all responses
+        L1: adv1 = (adv2 - mean(adv2)) / std(adv2)
+            Scope: same agents,all task, all responses
 
-        The second term (mean over agents) requires cross-agent data.
-        This function computes it and stores it in each agent's samples.
+        Special cases (skip normalization when scope has only 1 element):
+          k=1 (1 response per group): adv3 = r
+          n=1 (1 agent):              adv2 = adv3
+          m=1 (1 task):               adv1 = adv2
 
-        shared_data: For debate/comas, a list of length num_agents,
-                     where shared_data[agent_id] is a list of Samples batches.
+        Stores final adv1 in samples.reinforce_star_advantage for each sample.
         """
         import torch
 
         if not isinstance(shared_data, list) or len(shared_data) == 0:
             return
         if not isinstance(shared_data[0], list):
-            # chain/mixture case uses Samples objects with .info, skip for now
             return
 
         n_agents = len(shared_data)
         device = "cpu"
 
-        # Step 1: For each agent, collect all (task_id, reward) pairs
-        # and compute per-task mean reward (= mean response advantage for this agent)
-        agent_task_means = []  # agent_task_means[a] = {task_id: mean_reward}
-
+        # --- Collect all rewards and task_ids per agent ---
+        agent_rewards = []
+        agent_task_ids = []
         all_tasks_set = set()
-        for agent_id in range(n_agents):
-            all_rewards = []
-            all_task_ids = []
-            for samples in shared_data[agent_id]:
+
+        for a in range(n_agents):
+            rewards = []
+            task_ids = []
+            for samples in shared_data[a]:
                 if isinstance(samples, Samples):
                     if samples.labels is not None:
-                        all_rewards.append(samples.labels)
+                        rewards.append(samples.labels)
                     if samples.task_ids is not None:
-                        all_task_ids.extend(samples.task_ids)
+                        task_ids.extend(samples.task_ids)
 
-            if not all_rewards or not all_task_ids:
-                agent_task_means.append({})
-                continue
-
-            all_rewards = torch.cat(all_rewards)
-            all_task_ids_t = torch.tensor(all_task_ids)
-            all_tasks_set.update(all_task_ids)
-
-            task_means = {}
-            for tid in torch.unique(all_task_ids_t):
-                tid_val = tid.item()
-                mask = (all_task_ids_t == tid)
-                task_means[tid_val] = all_rewards[mask].mean().item()
-            agent_task_means.append(task_means)
+            if rewards:
+                agent_rewards.append(torch.cat(rewards).to(device))
+            else:
+                agent_rewards.append(torch.tensor([], device=device))
+            agent_task_ids.append(task_ids)
+            all_tasks_set.update(task_ids)
 
         if not all_tasks_set:
             return
 
-        # Step 2: Cross-agent mean per task
-        # For each task, average the per-agent means across all agents
-        cross_agent_mean = {}
-        for tid in sorted(all_tasks_set):
-            agent_means_for_task = [
-                agent_task_means[a].get(tid, 0.0)
-                for a in range(n_agents)
-                if tid in agent_task_means[a]
-            ]
-            if agent_means_for_task:
-                cross_agent_mean[tid] = sum(agent_means_for_task) / len(agent_means_for_task)
+        all_tasks = sorted(all_tasks_set)
 
-        # Step 3: Assign mean_resp_adv_per_task to each agent's samples
-        for agent_id in range(n_agents):
-            sample_means = []
-            for samples in shared_data[agent_id]:
-                if isinstance(samples, Samples) and samples.task_ids is not None:
-                    means = torch.tensor(
-                        [cross_agent_mean.get(tid, 0.0) for tid in samples.task_ids],
-                        device=device
-                    )
-                    samples.mean_resp_adv_per_task = means
-                    sample_means.append(means)
+        # === L3: within (task, agent) group normalization ===
+        # adv3 = (r - mean(r)) / std(r)
+        # Special case: k=1 → adv3 = r (no normalization possible)
+        adv3_list = []  # adv3_list[a] = tensor of shape (n_samples_for_agent_a,)
+
+        for a in range(n_agents):
+            rewards = agent_rewards[a]
+            if rewards.numel() == 0:
+                adv3_list.append(torch.tensor([], device=device))
+                continue
+
+            task_ids = torch.tensor(agent_task_ids[a], device=device)
+            adv3 = torch.zeros_like(rewards, dtype=torch.float32)
+
+            for tid in all_tasks:
+                mask = (task_ids == tid)
+                if mask.sum() == 0:
+                    continue
+                group = rewards[mask].float()
+
+                if group.numel() == 1:
+                    # k=1: no group comparison possible
+                    adv3[mask] = group
+                else:
+                    g_mean = group.mean()
+                    g_std = group.std()
+                    if g_std > 1e-8:
+                        adv3[mask] = (group - g_mean) / g_std
+                    else:
+                        adv3[mask] = group - g_mean
+
+            adv3_list.append(adv3)
+
+        # === L2: per-task, across all agents ===
+        # adv2 = (adv3 - mean(adv3)) / std(adv3)
+        # Special case: n=1 (1 agent) → adv2 = adv3
+        if n_agents == 1:
+            adv2_list = [adv3.clone() for adv3 in adv3_list]
+        else:
+            adv2_list = [adv3.clone() for adv3 in adv3_list]
+
+            for tid in all_tasks:
+                # Gather all agents' adv3 for this task
+                indices = []
+                values = []
+                for a in range(n_agents):
+                    if adv3_list[a].numel() == 0:
+                        continue
+                    task_ids_a = torch.tensor(agent_task_ids[a], device=device)
+                    mask = (task_ids_a == tid)
+                    if mask.sum() > 0:
+                        idx = torch.where(mask)[0]
+                        indices.append((a, idx))
+                        values.append(adv3_list[a][idx])
+
+                if not values:
+                    continue
+
+                all_vals = torch.cat(values)
+                t_mean = all_vals.mean()
+                t_std = all_vals.std()
+
+                for a, idx in indices:
+                    if t_std > 1e-8:
+                        adv2_list[a][idx] = (adv3_list[a][idx] - t_mean) / t_std
+                    else:
+                        adv2_list[a][idx] = adv3_list[a][idx] - t_mean
+
+        # === L1 removed ===
+        # Global normalization is handled by replay_buffer.normalize()
+        # which uses all_reduce for cross-rank consistency.
+        adv1_list = adv2_list
+
+        # --- Store final advantages in samples ---
+        for a in range(n_agents):
+            if adv1_list[a].numel() == 0:
+                continue
+            offset = 0
+            for samples in shared_data[a]:
+                if isinstance(samples, Samples):
+                    n = samples.labels.shape[0] if samples.labels is not None else 0
+                    if n > 0 and offset + n <= adv1_list[a].numel():
+                        samples.reinforce_star_advantage = adv1_list[a][offset:offset + n]
+                        offset += n
 
     def compute_average_rewards(self, all_samples):
         all_rewards = []
@@ -610,3 +685,129 @@ class MultiAgentController(BaseController):
             logs_dict.update(credit_status)
 
         return [logs_dict, perf_stats]
+
+    def _build_populations_config(self):
+        """
+        Build populations config from agent configs.
+
+        Groups agents by their pretrain model path to form populations.
+        Returns: {pop_name: {"base_model": path, "agents_per_population": b}}
+        """
+        populations_config = {}
+        pretrain_to_pop = {}
+
+        for agent_id, agent_config in self.agent_configs:
+            pretrain = getattr(agent_config, "pretrain", "unknown")
+
+            if pretrain not in pretrain_to_pop:
+                pop_name = f"pop_{len(pretrain_to_pop)}"
+                pretrain_to_pop[pretrain] = pop_name
+                populations_config[pop_name] = {
+                    "base_model": pretrain,
+                    "agents_per_population": 0,
+                }
+
+            pop_name = pretrain_to_pop[pretrain]
+            populations_config[pop_name]["agents_per_population"] += 1
+
+        return populations_config
+
+    def fit(self, consumed_samples=0, num_update_steps_per_episodes=1):
+        """
+        Override BaseController.fit() to add evolution hooks.
+
+        After each RL step:
+        1. Record rewards for fitness computation
+        2. Check if evolution should trigger (every e steps)
+        3. If so, run evolution cycle
+        """
+        args = self.args
+
+        num_rollouts_per_episodes = (
+            num_update_steps_per_episodes
+            * args.train_batch_size
+            // args.max_epochs
+            // args.rollout_batch_size
+            // args.n_samples_per_prompt
+        )
+
+        # Restore step and start_epoch
+        steps = consumed_samples // args.rollout_batch_size + 1
+        start_episode = consumed_samples // args.rollout_batch_size // num_rollouts_per_episodes
+        consumed_samples = consumed_samples % (
+            num_rollouts_per_episodes * args.rollout_batch_size)
+
+        # Eval before training
+        self.save_logs(args, 0, self.evaluate_tasks(0), None)
+
+        evolution_interval = getattr(args, "evolution_interval", 20)
+
+        for episode in range(start_episode, args.num_episodes):
+            if isinstance(self.prompts_dataloader.sampler, ResumableRandomSampler):
+                self.prompts_dataloader.sampler.set_epoch(
+                    episode, consumed_samples=0
+                )
+            pbar = tqdm(
+                range(self.prompts_dataloader.__len__()),
+                desc=f"Episode [{episode + 1}/{args.num_episodes}]"
+            )
+
+            for rand_prompts in self.prompts_dataloader:
+                step_result = self.step(rand_prompts, episode, steps, pbar)
+                if step_result is None:
+                    continue
+
+                logs_dict, perf_stats = step_result
+
+                # === EVOLUTION: Record rewards for fitness ===
+                if self.evolution is not None:
+                    self.evolution.record_step_reward(step_result, steps)
+
+                if steps % args.eval_steps == 0:
+                    logs_dict.update(self.evaluate_tasks(steps))
+
+                if steps % args.save_steps == 0:
+                    folder = f"step-{steps}"
+                    for agent in self.agent_list:
+                        agent.save_actor_and_critic_model(folder)
+                        if self.args.shared_agents:
+                            break
+
+                # === EVOLUTION: Check if evolution should trigger ===
+                if self.evolution is not None and steps % evolution_interval == 0 and steps > 0:
+                    self.run_evolution_cycle(steps)
+
+                self.save_logs(args, steps, logs_dict, perf_stats)
+
+                pbar.set_postfix(logs_dict)
+                pbar.update()
+                steps = steps + 1
+
+        if self._wandb is not None:
+            self._wandb.finish()
+        if self._tensorboard is not None:
+            self._tensorboard.close()
+
+    def run_evolution_cycle(self, steps):
+        """
+        Execute one full evolution cycle.
+
+        Called every `evolution_interval` steps when evolution_enabled=True.
+        """
+        print(f"\n[Evolution] Triggering evolution cycle at step {steps}")
+
+        # Run the full evolution cycle
+        self.agent_list = self.evolution.run_evolution_cycle(
+            agent_list=self.agent_list,
+            agent_configs=self.agent_configs,
+            step=steps,
+        )
+
+        # Rebuild the world with updated agents
+        self.world = MultiAgentWorld(
+            strategy=self.strategy,
+            agents=[agent.get_metadata() for agent in self.agent_list],
+            shared_tokenizer=self.shared_tokenizer,
+        )
+
+        print(f"[Evolution] Cycle complete. Population rebuilt.\n")

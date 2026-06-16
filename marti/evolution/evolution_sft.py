@@ -1,0 +1,72 @@
+"""
+Evolution SFT: Fine-tuning based on RL best trajectories.
+
+Instead of using user-provided SFT data, this module uses the best
+trajectories collected from recent RL training (last f steps) to
+perform SFT on the selected (top-k) agents.
+
+This allows the population to learn from its own best experiences.
+"""
+import torch
+import ray
+from typing import List, Dict, Tuple, Optional
+
+
+class EvolutionSFT:
+    """
+    SFT training on best RL trajectories for evolution.
+
+    During evolution:
+    1. Collect best trajectories from recent RL experiences (last f steps)
+    2. Build SFT dataset from (prompt, best_response) pairs
+    3. Fine-tune each selected agent on this dataset
+    """
+
+    def __init__(self, args):
+        self.args = args
+        self.sft_epochs = getattr(args, "evolution_sft_epochs", 1)
+        self.sft_lr = getattr(args, "evolution_sft_lr", 1e-5)
+
+    def train_on_best_trajectories(
+        self,
+        pop_name: str,
+        selected_agents: List[Tuple],
+        best_trajectories: List[dict],
+    ):
+        """
+        Fine-tune selected agents on best RL trajectories.
+
+        Args:
+            pop_name: population name
+            selected_agents: [(agent_id, agent, score), ...]
+            best_trajectories: from TrajectoryCollector,
+                              list of {"sequences", "attention_mask", "action_mask", "reward"}
+        """
+        if not best_trajectories or not selected_agents:
+            print(f"[EvolutionSFT] Skipping SFT for {pop_name}: no trajectories or agents")
+            return
+
+        print(
+            f"[EvolutionSFT] Training {pop_name} on {len(best_trajectories)} "
+            f"best trajectories for {self.sft_epochs} epochs"
+        )
+
+        for agent_id, agent, score in selected_agents:
+            if agent.actor_model_group is None:
+                continue
+
+            # Send SFT request to each worker
+            refs = []
+            for worker in agent.actor_model_group._actor_handlers:
+                ref = worker.sft_on_trajectories.remote(
+                    best_trajectories,
+                    self.sft_epochs,
+                    self.sft_lr,
+                )
+                refs.append(ref)
+
+            try:
+                results = ray.get(refs)
+                print(f"[EvolutionSFT] {pop_name}/{agent_id}: SFT completed")
+            except Exception as e:
+                print(f"[EvolutionSFT] {pop_name}/{agent_id}: SFT failed: {e}")

@@ -250,92 +250,54 @@ class ExperienceMaker(ABC):
             return experiences, rewards        # default rewards
 
         elif args.advantage_estimator == "reinforce_star":
-            # REINFORCE*: Three-level hierarchical advantage
-            #   Level 3 (Response): compare k samples within same (task, agent)
-            #   Level 2 (Agent):    compare n agents on same task (requires cross-agent mean)
-            #   Level 1 (Task):     compare m tasks for same agent
+            # REINFORCE*: advantages are pre-computed by the controller
+            # (_compute_reinforce_star_advantages) and stored in samples.
             #
-            # Final advantage = adv_resp + adv_agent + adv_task
+            # Three-level hierarchical normalization:
+            #   L3: (r - mean) / std    within same (task, agent) group
+            #   L2: (adv3 - mean) / std across all agents for same task
+            #   L1: (adv2 - mean) / std across all tasks and agents
             #
-            # Special cases:
-            #   n=1, k=1, m>1 → REINFORCE++ (only task-level)
-            #   m=1, n=1, k>1 → GRPO (only response-level)
+            # Special cases handled in controller:
+            #   k=1 → adv3 = r
+            #   n=1 → adv2 = adv3
+            #   m=1 → adv1 = adv2
 
             all_rewards = torch.cat([exp.info["reward"] for exp in experiences])
-            device = "cuda"
-            all_rewards = all_rewards.to(device)
 
-            # Collect task_ids from all experiences
-            all_task_ids = []
+            # Collect pre-computed hierarchical advantages
+            all_adv = []
             for exp in experiences:
-                if "task_ids" in exp.info:
-                    all_task_ids.extend(exp.info["task_ids"])
+                if "reinforce_star_advantage" in exp.info:
+                    adv = exp.info["reinforce_star_advantage"]
+                    if isinstance(adv, torch.Tensor):
+                        all_adv.append(adv.to(all_rewards.device))
+                    else:
+                        all_adv.append(torch.tensor(adv, device=all_rewards.device))
                 else:
-                    # Fallback: treat all as same task (GRPO-like)
-                    all_task_ids.extend([0] * exp.info["reward"].shape[0])
-            all_task_ids = torch.tensor(all_task_ids, device=device)
+                    # Fallback: no pre-computed advantage, use raw reward
+                    n = exp.info["reward"].shape[0]
+                    all_adv.append(all_rewards[:n])
 
-            # Collect cross-agent mean response advantage per task (if available)
-            cross_agent_mean = None
-            for exp in experiences:
-                if "mean_resp_adv_per_task" in exp.info:
-                    cross_agent_mean = exp.info["mean_resp_adv_per_task"].to(device)
-                    break  # same for all experiences of this agent
-
-            unique_tasks = torch.unique(all_task_ids)
-            m = len(unique_tasks)
-
-            # --- Step 1: Level 3 (Response-level) ---
-            # For each task group, compute: adv_resp(s) = r(s) - mean(r) within group
-            adv_resp = torch.zeros_like(all_rewards)
-            task_mean_adv = torch.zeros(m, device=device)
-
-            for idx, tid in enumerate(unique_tasks):
-                mask = (all_task_ids == tid)
-                group_rewards = all_rewards[mask]
-                group_mean = group_rewards.mean()
-                adv_resp[mask] = group_rewards - group_mean
-                task_mean_adv[idx] = group_mean
-
-            # --- Step 2: Level 2 (Agent-level) ---
-            # For each task: adv_agent(t) = this_agent's mean_resp_adv(t) - cross_agent_mean(t)
-            if cross_agent_mean is not None and m > 1:
-                adv_agent = task_mean_adv - cross_agent_mean[:m]
-            elif m > 1:
-                # No cross-agent info (n=1), agent-level is zero
-                adv_agent = torch.zeros(m, device=device)
+            if all_adv:
+                final_adv = torch.cat(all_adv)
             else:
-                adv_agent = torch.zeros(m, device=device)
+                final_adv = all_rewards
 
-            # --- Step 3: Level 1 (Task-level) ---
-            # For this agent: adv_task(t) = adv_agent(t) - mean_t'(adv_agent(t'))
-            # Special case: when n=1 (no cross-agent), use task_mean_adv directly
-            # to recover REINFORCE++ behavior: adv_task = mean_reward(t) - mean(mean_rewards)
-            if m > 1:
-                if cross_agent_mean is not None:
-                    # Standard case: task-level from agent-level advantages
-                    agent_mean = adv_agent.mean()
-                    adv_task = adv_agent - agent_mean
-                else:
-                    # Fallback (n=1): task-level from raw task means (REINFORCE++)
-                    task_mean = task_mean_adv.mean()
-                    adv_task = task_mean_adv - task_mean
-            else:
-                adv_task = torch.zeros(m, device=device)
-
-            # --- Combine all three levels ---
-            final_adv = torch.zeros_like(all_rewards)
-            for idx in range(m):
-                mask = (all_task_ids == unique_tasks[idx])
-                # adv_resp is per-sample, adv_agent and adv_task are per-task (broadcast to all samples in group)
-                final_adv[mask] = adv_resp[mask] + adv_agent[idx] + adv_task[idx]
-
-            # Store REINFORCE* advantages for direct use in make_experience_list()
+            # Store for make_experience_list() to use
             offset = 0
             for exp in experiences:
                 n = exp.info["reward"].shape[0]
                 exp.info["reinforce_star_advantage"] = final_adv[offset:offset + n]
                 offset += n
+
+            # Logging stats
+            star_info = {
+                "star_final_adv_mean": final_adv.mean().item(),
+                "star_final_adv_std": final_adv.std().item() if final_adv.numel() > 1 else 0.0,
+            }
+            for exp in experiences:
+                exp.info.update(star_info)
 
             # Return raw rewards for KL adjustment and logging
             return experiences, [exp.info["reward"] for exp in experiences]
@@ -555,8 +517,8 @@ class ExperienceMaker(ABC):
         # Pass hierarchical advantage metadata
         if samples.task_ids is not None:
             info["task_ids"] = samples.task_ids
-        if samples.mean_resp_adv_per_task is not None:
-            info["mean_resp_adv_per_task"] = samples.mean_resp_adv_per_task
+        if samples.reinforce_star_advantage is not None:
+            info["reinforce_star_advantage"] = samples.reinforce_star_advantage
 
         if self.strategy.args.perf:
             self.perf_stats["actor_value_rm_time"] += actor_value_rm_time

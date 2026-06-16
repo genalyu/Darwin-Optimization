@@ -1,0 +1,61 @@
+# REINFORCE* + Multi-Species Evolutionary Ecosystem
+# =================================================
+#
+# This config enables the full evolutionary ecosystem on top of REINFORCE*.
+#
+# Population structure:
+#   a = 2 populations (Qwen-7B + Llama-8B)
+#   b = 2 agents per population
+#   n = a * b = 4 total agents
+#
+# Evolution cycle (every e=20 RL steps):
+#   1. Compute fitness (last f=3 steps)
+#   2. Natural selection: top-k=2 per population
+#   3. SFT on best RL trajectories
+#   4. Model merge (per population)
+#   5. Gaussian perturbation (noise_levels: [0.0, 0.01, 0.02])
+#   6. Population replacement
+#
+# When evolution_enabled=false:
+#   Equivalent to standard REINFORCE* algorithm (no evolution).
+
+defaults:
+  - default
+  - _self_
+
+agent_workflow: "comas"
+advantage_estimator: "reinforce_star"
+n_samples_per_prompt: 4  # k=4 responses per (task, agent)
+
+# Evolution settings
+evolution_enabled: true
+evolution_interval: 20           # e: every 20 RL steps
+fitness_lookback_steps: 3        # f: fitness = mean reward of last 3 steps
+selection_top_k: 2               # top-2 agents per population survive
+num_offspring_per_population: 3  # x: 3 offspring per population
+gaussian_noise_levels: [0.0, 0.01, 0.02]  # first MUST be 0.0 (stable copy)
+model_merge_method: "linear"
+model_merge_weights: "fitness_proportional"
+evolution_sft_epochs: 1
+evolution_sft_lr: 1.0e-5
+problem_generation_enabled: true
+problem_scoring_method: "llm_judge"
+evolution_save_dir: "./ckpt/evolution"
+evolution_log_fitness: true
+
+workflow_args:
+  template_id: -1
+  num_rounds: 2
+  num_references: 2
+
+# Population definition: a=2 populations, b=2 agents each
+# Agents with the same pretrain form one population (species)
+agents:
+  - agent-0:
+      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"
+  - agent-1:
+      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"
+  - agent-2:
+      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"
+  - agent-3:
+      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"

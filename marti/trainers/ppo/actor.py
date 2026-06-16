@@ -536,3 +536,110 @@ class ActorModelRayActor(BasePPORole):
             None,
             save_path if save_path is not None else args.save_path,
         )
+
+    def get_state_dict(self):
+        """
+        Collect the full state dict from this actor worker.
+
+        Handles DeepSpeed ZeRO-3 by gathering all parameters.
+        Returns: {param_name: tensor} on CPU
+        """
+        state_dict = {}
+        model = self.actor.model.module
+
+        for name, param in model.named_parameters():
+            with deepspeed.zero.GatheredParameters(
+                [param], enabled=self.args.zero_stage == 3
+            ):
+                state_dict[name] = param.data.clone().cpu()
+
+        return state_dict
+
+    def load_state_dict(self, new_state_dict):
+        """
+        Load a new state dict into this actor worker.
+
+        Handles DeepSpeed ZeRO-3 by gathering parameters before copying.
+
+        Args:
+            new_state_dict: {param_name: tensor} to load
+        """
+        model = self.actor.model.module
+
+        for name, param in model.named_parameters():
+            if name in new_state_dict:
+                with deepspeed.zero.GatheredParameters(
+                    [param], enabled=self.args.zero_stage == 3
+                ):
+                    new_data = new_state_dict[name].to(param.device)
+                    param.data.copy_(new_data)
+
+        # Broadcast updated weights to vLLM engines
+        if hasattr(self, 'trainer') and self.trainer is not None:
+            self.trainer._broadcast_to_vllm()
+        elif hasattr(self, '_broadcast_to_vllm'):
+            self._broadcast_to_vllm()
+
+    def sft_on_trajectories(self, trajectories, epochs=1, lr=1e-5):
+        """
+        Fine-tune on best trajectories for evolution SFT.
+
+        Args:
+            trajectories: list of {"sequences", "attention_mask", "action_mask", "reward"}
+            epochs: number of SFT epochs
+            lr: learning rate for SFT
+
+        Returns:
+            status dict with SFT metrics
+        """
+        if not trajectories:
+            return {"status": "no_trajectories"}
+
+        self.actor.train()
+        device = torch.cuda.current_device()
+        total_loss = 0.0
+        num_steps = 0
+
+        for epoch in range(epochs):
+            for traj in trajectories:
+                sequences = traj["sequences"]
+                if isinstance(sequences, torch.Tensor):
+                    sequences = sequences.unsqueeze(0).to(device)
+                else:
+                    continue
+
+                attention_mask = traj.get("attention_mask")
+                if attention_mask is not None and isinstance(attention_mask, torch.Tensor):
+                    attention_mask = attention_mask.unsqueeze(0).to(device)
+
+                action_mask = traj.get("action_mask")
+                if action_mask is not None and isinstance(action_mask, torch.Tensor):
+                    action_mask = action_mask.unsqueeze(0).to(device)
+
+                label = torch.where(
+                    attention_mask.bool() if attention_mask is not None else torch.ones_like(sequences, dtype=torch.bool),
+                    sequences,
+                    -100,
+                )
+
+                output = self.actor(sequences, attention_mask=attention_mask, return_output=True)
+                logits = output["logits"] if isinstance(output, dict) else output.logits
+
+                # Simple cross-entropy loss on the response
+                shift_logits = logits[..., :-1, :].contiguous()
+                shift_labels = label[..., 1:].contiguous()
+
+                loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-100)
+                loss = loss_fn(
+                    shift_logits.view(-1, shift_logits.size(-1)),
+                    shift_labels.view(-1),
+                )
+
+                self.strategy.backward(loss, self.actor, self.actor_optim)
+                self.strategy.optimizer_step(self.actor_optim, self.actor, self.actor_scheduler, name="actor")
+
+                total_loss += loss.item()
+                num_steps += 1
+
+        avg_loss = total_loss / max(num_steps, 1)
+        return {"sft_loss": avg_loss, "num_steps": num_steps}

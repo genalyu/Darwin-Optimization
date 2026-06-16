@@ -1,0 +1,258 @@
+"""
+Evolutionary Ecosystem — Core Orchestrator.
+
+Coordinates the complete evolution cycle:
+  1. Compute fitness (last f steps)
+  2. Natural selection: top-k per population
+  3. Collect best RL trajectories → SFT
+  4. Model merge (per population)
+  5. Gaussian perturbation + reproduction
+  6. Population replacement
+  7. Return updated agent_list
+"""
+import os
+import json
+import numpy as np
+from collections import defaultdict
+from typing import Dict, List, Optional, Tuple
+
+from marti.evolution.selection import NaturalSelector
+from marti.evolution.model_merge import ModelMerger
+from marti.evolution.perturbation import GaussianPerturber
+from marti.evolution.population import PopulationManager
+from marti.evolution.trajectory_collector import TrajectoryCollector
+from marti.evolution.problem_generator import ProblemGenerator
+from marti.evolution.evolution_sft import EvolutionSFT
+
+
+class EvolutionaryEcosystem:
+    """
+    Orchestrates the evolutionary ecosystem for multi-species REINFORCE*.
+
+    Three-level ecological metaphor:
+      Level 3 (Response) → Individual self (生物个体的自我)
+      Level 2 (Agent)    → Intra/inter-species competition (种内和种间竞争)
+      Level 1 (Task)     → Different environments (不同环境)
+    """
+
+    def __init__(
+        self,
+        strategy,
+        args,
+        populations_config: Dict[str, dict],
+        tokenizer=None,
+    ):
+        """
+        Args:
+            strategy: DeepSpeed strategy
+            args: global config args
+            populations_config: {pop_name: {"base_model": path, "agents_per_population": b}}
+            tokenizer: shared tokenizer
+        """
+        self.strategy = strategy
+        self.args = args
+        self.populations_config = populations_config
+        self.tokenizer = tokenizer
+
+        # Initialize sub-components
+        self.selector = NaturalSelector(args)
+        self.merger = ModelMerger(args)
+        self.perturber = GaussianPerturber(args)
+        self.population_mgr = PopulationManager(args, populations_config)
+        self.trajectory_collector = TrajectoryCollector(args)
+        self.problem_gen = ProblemGenerator(args, tokenizer)
+        self.sft_trainer = EvolutionSFT(args)
+
+        # State
+        self.reward_history = defaultdict(list)  # {agent_id: [reward_per_step]}
+        self.experience_history = []  # Recent experiences for trajectory collection
+        self.evolution_step = 0
+
+        # Save directory
+        self.save_dir = getattr(args, "evolution_save_dir", "./ckpt/evolution")
+        os.makedirs(self.save_dir, exist_ok=True)
+
+    def record_step_reward(self, step_result, step: int):
+        """
+        Record per-agent rewards from a training step.
+
+        Called after each RL step to maintain reward history for fitness computation.
+
+        Args:
+            step_result: result from controller.step() — [logs_dict, perf_stats]
+            step: current global step
+        """
+        if step_result is None:
+            return
+
+        logs = step_result[0] if isinstance(step_result, (list, tuple)) else step_result
+        if not isinstance(logs, dict):
+            return
+
+        for key, value in logs.items():
+            # Look for reward/return metrics per agent
+            if any(metric in key for metric in ["/reward", "/return", "/rm"]):
+                parts = key.split("/")
+                if len(parts) >= 2:
+                    agent_id = parts[0]
+                    try:
+                        self.reward_history[agent_id].append(float(value))
+                    except (ValueError, TypeError):
+                        pass
+
+    def record_experiences(self, experiences: list):
+        """
+        Store recent experiences for trajectory collection.
+
+        Called after experience making in the training loop.
+        Keeps only the last f steps worth of experiences.
+        """
+        lookback = getattr(self.args, "fitness_lookback_steps", 3)
+        self.experience_history.extend(experiences)
+        # Keep only last lookback steps
+        max_experiences = lookback * 10  # rough estimate
+        if len(self.experience_history) > max_experiences:
+            self.experience_history = self.experience_history[-max_experiences:]
+
+    def run_evolution_cycle(
+        self,
+        agent_list: list,
+        agent_configs: list,
+        step: int,
+    ) -> list:
+        """
+        Execute one complete evolution cycle.
+
+        Args:
+            agent_list: current list of Agent objects
+            agent_configs: list of [agent_id, agent_config] pairs
+            step: current global step
+
+        Returns:
+            Updated agent_list
+        """
+        self.evolution_step += 1
+        print(f"\n{'='*60}")
+        print(f"[Evolution] Starting evolution cycle #{self.evolution_step} at step {step}")
+        print(f"{'='*60}")
+
+        # Step 1: Compute fitness
+        fitness_scores = self.selector.compute_fitness(dict(self.reward_history))
+        print(f"[Evolution] Fitness scores: {fitness_scores}")
+
+        # Step 2: Group agents by population
+        agent_list_by_pop = self.population_mgr.build_agent_list_by_pop(
+            agent_list, agent_configs
+        )
+        print(f"[Evolution] Populations: {list(agent_list_by_pop.keys())}")
+
+        # Step 3: Natural selection per population
+        selected_by_pop = self.selector.select_per_population(
+            agent_list, agent_list_by_pop, fitness_scores
+        )
+        for pop_name, selected in selected_by_pop.items():
+            names = [(aid, f"{score:.4f}") for aid, _, score in selected]
+            print(f"[Evolution] {pop_name} selected: {names}")
+
+        # Step 4: Collect best trajectories for SFT
+        best_trajectories = self.trajectory_collector.collect_best_trajectories(
+            self.experience_history
+        )
+        print(f"[Evolution] Collected {len(best_trajectories)} best trajectories")
+
+        # Step 5: Per-population evolution
+        for pop_name, pop_config in self.populations_config.items():
+            b = pop_config.get("agents_per_population", 2)
+            selected = selected_by_pop.get(pop_name, [])
+            pop_agents = agent_list_by_pop.get(pop_name, [])
+
+            if not selected:
+                print(f"[Evolution] {pop_name}: No selected agents, skipping")
+                continue
+
+            # 5a: SFT on best trajectories
+            if best_trajectories:
+                self.sft_trainer.train_on_best_trajectories(
+                    pop_name, selected, best_trajectories
+                )
+
+            # 5b: Model merge
+            merged_weights = self.merger.merge_per_population(
+                {pop_name: selected}
+            )
+            pop_merged = merged_weights.get(pop_name)
+
+            if pop_merged is None:
+                print(f"[Evolution] {pop_name}: Merge failed, skipping reproduction")
+                continue
+
+            # 5c: Gaussian perturbation + reproduction
+            num_offspring = getattr(self.args, "num_offspring_per_population", b)
+            offspring = self.perturber.reproduce(pop_merged, num_offspring)
+            print(f"[Evolution] {pop_name}: Generated {len(offspring)} offspring")
+
+            # 5d: Population replacement
+            new_pop_agents = self.population_mgr.rebuild_population(
+                pop_name, offspring, pop_agents, b
+            )
+            print(f"[Evolution] {pop_name}: Rebuilt population ({len(new_pop_agents)} agents)")
+
+        # Step 6: Clear experience history (keep it fresh)
+        self.experience_history = []
+
+        # Step 7: Log and save
+        self._log_evolution(fitness_scores, selected_by_pop, step)
+        self._save_evolution_checkpoint(fitness_scores, step)
+
+        print(f"[Evolution] Cycle #{self.evolution_step} complete\n")
+        return agent_list
+
+    def _log_evolution(
+        self,
+        fitness_scores: Dict[str, float],
+        selected_by_pop: Dict[str, List[Tuple]],
+        step: int,
+    ):
+        """Log evolution metrics."""
+        if not getattr(self.args, "evolution_log_fitness", True):
+            return
+
+        log_data = {
+            "evolution/cycle": self.evolution_step,
+            "evolution/step": step,
+        }
+
+        # Per-agent fitness
+        for agent_id, score in fitness_scores.items():
+            log_data[f"evolution/fitness/{agent_id}"] = score
+
+        # Population stats
+        for pop_name, selected in selected_by_pop.items():
+            scores = [s for _, _, s in selected]
+            log_data[f"evolution/{pop_name}/selected_mean"] = np.mean(scores) if scores else 0
+            log_data[f"evolution/{pop_name}/selected_max"] = np.max(scores) if scores else 0
+            log_data[f"evolution/{pop_name}/num_selected"] = len(selected)
+
+        print(f"[Evolution] Log: {log_data}")
+
+    def _save_evolution_checkpoint(
+        self,
+        fitness_scores: Dict[str, float],
+        step: int,
+    ):
+        """Save evolution metadata checkpoint."""
+        checkpoint = {
+            "evolution_step": self.evolution_step,
+            "global_step": step,
+            "fitness_scores": fitness_scores,
+            "reward_history": {k: list(v) for k, v in self.reward_history.items()},
+        }
+
+        path = os.path.join(
+            self.save_dir, f"evolution_step_{step}.json"
+        )
+        try:
+            with open(path, "w") as f:
+                json.dump(checkpoint, f, indent=2, default=str)
+        except Exception as e:
+            print(f"[Evolution] Failed to save checkpoint: {e}")
