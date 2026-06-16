@@ -11,7 +11,7 @@ Standard RL algorithms compare responses within a single group. REINFORCE* adds 
 ```
 L3 (Response-level):  Compare k responses within the same (task, agent) group
 L2 (Agent-level):     Compare all agents' responses on the same task
-L1 (Task-level):      Normalize across all tasks via replay_buffer.normalize()
+L1 (Task-level):      Compare all tasks' responses on the same agent.
 ```
 
 Each level applies `(x - mean) / std` within its scope:
