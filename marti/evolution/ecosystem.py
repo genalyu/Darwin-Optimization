@@ -67,6 +67,7 @@ class EvolutionaryEcosystem:
         self.reward_history = defaultdict(list)  # {agent_id: [reward_per_step]}
         self.experience_history = []  # Recent experiences for trajectory collection
         self.evolution_step = 0
+        self.fisher_accum = {}  # {param_name: EMA of grad²} for approx_fisher
 
         # Save directory
         self.save_dir = getattr(args, "evolution_save_dir", "./ckpt/evolution")
@@ -188,7 +189,9 @@ class EvolutionaryEcosystem:
 
             # 5c: Gaussian perturbation + reproduction
             num_offspring = getattr(self.args, "num_offspring_per_population", b)
-            offspring = self.perturber.reproduce(pop_merged, num_offspring)
+            offspring = self.perturber.reproduce(
+                pop_merged, fisher_accum=self.fisher_accum
+            )
             print(f"[Evolution] {pop_name}: Generated {len(offspring)} offspring")
 
             # 5d: Population replacement

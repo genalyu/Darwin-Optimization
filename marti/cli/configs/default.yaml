@@ -196,6 +196,10 @@ num_offspring_per_population: 3
 gaussian_noise_levels: [0.0, 0.01, 0.02]
 model_merge_method: "linear"
 model_merge_weights: "fitness_proportional"
+perturbation_layer_selection: "all"     # all / skip_infra / top_k_layers / deep_only
+perturbation_top_k: 10                  # number of layers for top_k_layers mode
+perturbation_noise_scaling: "param_std" # param_std / approx_fisher / uniform
+perturbation_fisher_decay: 0.9          # EMA decay for approx_fisher
 evolution_sft_epochs: 1
 evolution_sft_lr: 1.0e-5
 problem_generation_enabled: false
