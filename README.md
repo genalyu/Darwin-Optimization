@@ -1,6 +1,6 @@
-# Darwin Optimization: Co-Evolution of LLM Populations via Cross-Agent Policy Optimization and Natural Selection
+# Darwin Optimization: Training LLM Populations via Cross-Agent Policy Optimization and Co-Evolution
 
-Multi-agent RL framework implementing **CAPO** (Cross-Agent Policy Optimization, three-level hierarchical advantage estimation) and an **evolutionary ecosystem** (natural selection, model merge, Gaussian perturbation, SFT) — together forming **Darwin Optimization**.
+Multi-agent RL framework implementing **CAPO** (Cross-Agent Policy Optimization, three-level hierarchical advantage estimation) and a **co-evolutionary ecosystem** (natural selection, model merge, Gaussian perturbation, SFT) — together forming **Darwin Optimization**.
 
 ## Overview
 
