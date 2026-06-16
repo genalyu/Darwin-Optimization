@@ -1,6 +1,6 @@
 # REINFORCE* — Multi-Level Advantage with Evolutionary Ecosystem
 
-A multi-agent RL framework implementing **REINFORCE*** (three-level hierarchical advantage estimation) and an **evolutionary ecosystem** (natural selection, model merge, Gaussian perturbation, SFT) on top of the CoMAS multi-agent training pipeline.
+Multi-agent RL framework implementing **REINFORCE*** (three-level hierarchical advantage estimation) and an **evolutionary ecosystem** (natural selection, model merge, Gaussian perturbation, SFT).
 
 ## Overview
 
@@ -89,33 +89,63 @@ train.py (Hydra entry)
 
 ## Quick Start
 
-### Training with REINFORCE* (no evolution)
+All examples use `reinforce_star_evo.yaml` as base config. Vary evolution and algorithm via command-line overrides:
+
+### REINFORCE* + Evolution (full)
+
+```bash
+python -m marti.cli.commands.train --config-name reinforce_star_evo
+```
+
+### REINFORCE* without Evolution
 
 ```bash
 python -m marti.cli.commands.train \
-  --config-name comas \
-  advantage_estimator=reinforce_star \
-  n_samples_per_prompt=4
+  --config-name reinforce_star_evo \
+  evolution_enabled=false
 ```
 
-### Training with REINFORCE* + Evolution
+### GRPO (no evolution)
 
 ```bash
 python -m marti.cli.commands.train \
-  --config-name reinforce_star_evo
+  --config-name reinforce_star_evo \
+  advantage_estimator=group_norm \
+  evolution_enabled=false
 ```
 
-### Other algorithms
+### REINFORCE++ (no evolution)
 
 ```bash
-# GRPO
-python -m marti.cli.commands.train --config-name comas advantage_estimator=group_norm
+python -m marti.cli.commands.train \
+  --config-name reinforce_star_evo \
+  advantage_estimator=reinforce_baseline \
+  evolution_enabled=false
+```
 
-# REINFORCE++
-python -m marti.cli.commands.train --config-name comas advantage_estimator=reinforce_baseline
+### PPO/GAE (no evolution)
 
-# PPO/GAE
-python -m marti.cli.commands.train --config-name comas advantage_estimator=gae
+```bash
+python -m marti.cli.commands.train \
+  --config-name reinforce_star_evo \
+  advantage_estimator=gae \
+  evolution_enabled=false
+```
+
+### Evolution with different perturbation strategies
+
+```bash
+# Skip embedding/norm layers, use Fisher-based noise scaling
+python -m marti.cli.commands.train \
+  --config-name reinforce_star_evo \
+  perturbation_layer_selection=skip_infra \
+  perturbation_noise_scaling=approx_fisher
+
+# Only perturb deep layers, uniform noise
+python -m marti.cli.commands.train \
+  --config-name reinforce_star_evo \
+  perturbation_layer_selection=deep_only \
+  perturbation_noise_scaling=uniform
 ```
 
 ## Configuration
@@ -125,28 +155,25 @@ python -m marti.cli.commands.train --config-name comas advantage_estimator=gae
 | File | Purpose |
 |------|---------|
 | `default.yaml` | All default parameters (~200) |
-| `comas.yaml` | CoMAS multi-agent workflow (4 agents, Solver→Evaluator→Scorer) |
-| `maporl.yaml` | Multi-Agent Debate + RL |
-| `ttrl.yaml` | Test-Time RL (single agent self-reflection) |
-| `reinforce_star_evo.yaml` | REINFORCE* + full evolutionary ecosystem |
+| `reinforce_star_evo.yaml` | REINFORCE* + evolution (primary config) |
 
-All override files inherit from `default.yaml` via Hydra's `defaults: [default, _self_]`.
+`reinforce_star_evo.yaml` inherits from `default.yaml` via Hydra's `defaults: [default, _self_]`. All parameters can be overridden on the command line.
 
 ### Key parameters
 
-#### REINFORCE* advantage
+#### Core
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `advantage_estimator` | `"gae"` | Set to `"reinforce_star"` for three-level advantage |
-| `n_samples_per_prompt` (k) | `1` | Responses per (task, agent) pair |
-| `gamma` | `1` | Discount factor (1 = no discount for LLM generation) |
+| `advantage_estimator` | `"reinforce_star"` | `reinforce_star` / `group_norm` / `reinforce_baseline` / `gae` |
+| `n_samples_per_prompt` (k) | `4` | Responses per (task, agent) pair |
+| `gamma` | `1` | Discount factor (1 = no discount, standard for LLM generation) |
 
 #### Evolution
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `evolution_enabled` | `false` | Master switch. `false` = standard REINFORCE* |
+| `evolution_enabled` | `true` | Master switch. `false` = standard RL (no evolution) |
 | `evolution_interval` (e) | `20` | RL steps between evolution cycles |
 | `fitness_lookback_steps` (f) | `3` | Steps to average for fitness computation |
 | `selection_top_k` | `2` | Surviving agents per population |
@@ -163,6 +190,20 @@ All override files inherit from `default.yaml` via Hydra's `defaults: [default, 
 | `perturbation_noise_scaling` | `"param_std"` | `param_std` / `approx_fisher` / `uniform` |
 | `perturbation_top_k` | `10` | Layers to select in `top_k_layers` mode |
 | `perturbation_fisher_decay` | `0.9` | EMA decay for Fisher approximation |
+
+#### Population
+
+Defined in `reinforce_star_evo.yaml`:
+
+```yaml
+populations:
+  - name: "qwen7b"
+    base_model: "/mnt/user/model/qwen2.5-7b-instruct"
+    agents_per_population: 2
+  - name: "llama8b"
+    base_model: "/mnt/user/model/llama-3-8b-instruct"
+    agents_per_population: 2
+```
 
 ## Project Structure
 
@@ -183,7 +224,7 @@ marti/
 ├── worlds/                       # Environment & trajectory generation
 │   ├── base_world.py             # Samples dataclass + generate_samples()
 │   ├── multi_agent_world.py      # Multi-agent sample generation
-│   └── workflows/                # debate / chain / mixture / comas
+│   └── workflows/                # Interaction patterns
 ├── models/                       # Model definitions
 │   ├── actor.py                  # HuggingFace CausalLM + LoRA + DeepSpeed
 │   ├── model_utils.py            # KL, reward, masking
@@ -205,12 +246,11 @@ marti/
 
 maslab/                           # Evaluation benchmark (independent of marti)
 ├── datasets/                     # GSM8K, MATH-500, HumanEval, etc.
-├── methods/                      # 15+ MAS baselines (CoT, Debate, AgentVerse, ...)
-├── inference.py                  # Run inference with a MAS method
-└── evaluation.py                 # Score results against ground truth
+├── methods/                      # 15+ MAS baselines
+├── inference.py                  # Run inference
+└── evaluation.py                 # Score results
 
 scripts/
-├── train_comas.sh                # Training launch script
 └── evaluate_model.sh             # Evaluation launch script
 ```
 
@@ -219,16 +259,16 @@ scripts/
 After training, evaluate with the `maslab` benchmark:
 
 ```bash
-# Inference
+# Inference (start a vLLM server first, then point maslab at it)
 python maslab/inference.py \
-  --method_name comas \
+  --method_name cot \
   --test_dataset_name GSM8K \
   --model_name qwen2.5-3b \
   --model_api_url http://localhost:8000/v1
 
 # Evaluation
 python maslab/evaluation.py \
-  --result_file results/GSM8K/comas/qwen2.5-3b_infer.jsonl \
+  --result_file results/GSM8K/cot/qwen2.5-3b_infer.jsonl \
   --dataset GSM8K
 ```
 
