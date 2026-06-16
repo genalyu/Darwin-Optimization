@@ -163,13 +163,13 @@ class ExperienceMaker(ABC):
                     generate_kwargs["gamma"],
                 )
                 experience.advantages = deepcopy(experience.returns)
-            elif self.advantage_estimator == "reinforce_star":
-                # REINFORCE*: use pre-computed hierarchical advantages as the reward signal
+            elif self.advantage_estimator == "CAPO":
+                # CAPO: use pre-computed hierarchical advantages as the reward signal
                 # at the last action token. KL penalty is already included in
                 # `reward` from compute_reward(). Then cumulative returns give
                 # the correct per-token advantage:
-                #   advantage(t) = reinforce_star_adv * gamma^(T-1-t) + sum of KL terms
-                hier_adv = experience.info["reinforce_star_advantage"]
+                #   advantage(t) = CAPO_adv * gamma^(T-1-t) + sum of KL terms
+                hier_adv = experience.info["CAPO_advantage"]
                 num_actions = experience.info["num_actions"]
 
                 # Build reward tensor with hierarchical advantage at last action position
@@ -249,9 +249,9 @@ class ExperienceMaker(ABC):
             rewards = rewards.reshape(-1).to(device="cpu").chunk(len(experiences))
             return experiences, rewards        # default rewards
 
-        elif args.advantage_estimator == "reinforce_star":
-            # REINFORCE*: advantages are pre-computed by the controller
-            # (_compute_reinforce_star_advantages) and stored in samples.
+        elif args.advantage_estimator == "CAPO":
+            # CAPO: advantages are pre-computed by the controller
+            # (_compute_CAPO_advantages) and stored in samples.
             #
             # Three-level hierarchical normalization:
             #   L3: (r - mean) / std    within same (task, agent) group
@@ -268,8 +268,8 @@ class ExperienceMaker(ABC):
             # Collect pre-computed hierarchical advantages
             all_adv = []
             for exp in experiences:
-                if "reinforce_star_advantage" in exp.info:
-                    adv = exp.info["reinforce_star_advantage"]
+                if "CAPO_advantage" in exp.info:
+                    adv = exp.info["CAPO_advantage"]
                     if isinstance(adv, torch.Tensor):
                         all_adv.append(adv.to(all_rewards.device))
                     else:
@@ -288,7 +288,7 @@ class ExperienceMaker(ABC):
             offset = 0
             for exp in experiences:
                 n = exp.info["reward"].shape[0]
-                exp.info["reinforce_star_advantage"] = final_adv[offset:offset + n]
+                exp.info["CAPO_advantage"] = final_adv[offset:offset + n]
                 offset += n
 
             # Logging stats
@@ -517,8 +517,8 @@ class ExperienceMaker(ABC):
         # Pass hierarchical advantage metadata
         if samples.task_ids is not None:
             info["task_ids"] = samples.task_ids
-        if samples.reinforce_star_advantage is not None:
-            info["reinforce_star_advantage"] = samples.reinforce_star_advantage
+        if samples.CAPO_advantage is not None:
+            info["CAPO_advantage"] = samples.CAPO_advantage
 
         if self.strategy.args.perf:
             self.perf_stats["actor_value_rm_time"] += actor_value_rm_time

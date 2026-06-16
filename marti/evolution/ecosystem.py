@@ -27,7 +27,7 @@ from marti.evolution.evolution_sft import EvolutionSFT
 
 class EvolutionaryEcosystem:
     """
-    Orchestrates the evolutionary ecosystem for multi-species REINFORCE*.
+    Orchestrates the evolutionary ecosystem for multi-species CAPO.
 
     Three-level ecological metaphor:
       Level 3 (Response) → Individual self (生物个体的自我)

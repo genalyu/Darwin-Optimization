@@ -1,5 +1,5 @@
 """
-Evolutionary Ecosystem for Multi-Agent REINFORCE*
+Evolutionary Ecosystem for Multi-Agent CAPO
 
 Three-level metaphor:
   Level 3 (Response) -> Individual self

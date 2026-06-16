@@ -1,12 +1,12 @@
-# REINFORCE* — Multi-Level Advantage with Evolutionary Ecosystem
+# Darwin Optimization: Co-Evolution of LLM Populations via Cross-Agent Policy Optimization and Natural Selection
 
-Multi-agent RL framework implementing **REINFORCE*** (three-level hierarchical advantage estimation) and an **evolutionary ecosystem** (natural selection, model merge, Gaussian perturbation, SFT).
+Multi-agent RL framework implementing **CAPO** (Cross-Agent Policy Optimization, three-level hierarchical advantage estimation) and an **evolutionary ecosystem** (natural selection, model merge, Gaussian perturbation, SFT) — together forming **Darwin Optimization**.
 
 ## Overview
 
-### REINFORCE*: Three-Level Advantage
+### CAPO: Three-Level Advantage
 
-Standard RL algorithms compare responses within a single group. REINFORCE* adds two more levels of comparison in multi-agent, multi-task settings:
+Standard RL algorithms compare responses within a single group. CAPO adds two more levels of comparison in multi-agent, multi-task settings:
 
 ```
 L3 (Response-level):  Compare k responses within the same (task, agent) group
@@ -66,7 +66,7 @@ train.py (Hydra entry)
        │
        ├─ MultiAgentWorld → vLLM generate → auto_verify → rewards
        │
-       ├─ _compute_reinforce_star_advantages()   [Controller, per-rank]
+       ├─ _compute_CAPO_advantages()   [Controller, per-rank]
        │    ├─ L3: (r - mean) / std   within (task, agent)
        │    └─ L2: (adv3 - mean) / std  across agents per task
        │
@@ -89,19 +89,19 @@ train.py (Hydra entry)
 
 ## Quick Start
 
-All examples use `reinforce_star_evo.yaml` as base config. Vary evolution and algorithm via command-line overrides:
+All examples use `CAPO_evo.yaml` as base config. Vary evolution and algorithm via command-line overrides:
 
-### REINFORCE* + Evolution (full)
+### CAPO + Evolution (full)
 
 ```bash
-python -m marti.cli.commands.train --config-name reinforce_star_evo
+python -m marti.cli.commands.train --config-name CAPO_evo
 ```
 
-### REINFORCE* without Evolution
+### CAPO without Evolution
 
 ```bash
 python -m marti.cli.commands.train \
-  --config-name reinforce_star_evo \
+  --config-name CAPO_evo \
   evolution_enabled=false
 ```
 
@@ -109,7 +109,7 @@ python -m marti.cli.commands.train \
 
 ```bash
 python -m marti.cli.commands.train \
-  --config-name reinforce_star_evo \
+  --config-name CAPO_evo \
   advantage_estimator=group_norm \
   evolution_enabled=false
 ```
@@ -118,7 +118,7 @@ python -m marti.cli.commands.train \
 
 ```bash
 python -m marti.cli.commands.train \
-  --config-name reinforce_star_evo \
+  --config-name CAPO_evo \
   advantage_estimator=reinforce_baseline \
   evolution_enabled=false
 ```
@@ -127,7 +127,7 @@ python -m marti.cli.commands.train \
 
 ```bash
 python -m marti.cli.commands.train \
-  --config-name reinforce_star_evo \
+  --config-name CAPO_evo \
   advantage_estimator=gae \
   evolution_enabled=false
 ```
@@ -137,13 +137,13 @@ python -m marti.cli.commands.train \
 ```bash
 # Skip embedding/norm layers, use Fisher-based noise scaling
 python -m marti.cli.commands.train \
-  --config-name reinforce_star_evo \
+  --config-name CAPO_evo \
   perturbation_layer_selection=skip_infra \
   perturbation_noise_scaling=approx_fisher
 
 # Only perturb deep layers, uniform noise
 python -m marti.cli.commands.train \
-  --config-name reinforce_star_evo \
+  --config-name CAPO_evo \
   perturbation_layer_selection=deep_only \
   perturbation_noise_scaling=uniform
 ```
@@ -155,9 +155,9 @@ python -m marti.cli.commands.train \
 | File | Purpose |
 |------|---------|
 | `default.yaml` | All default parameters (~200) |
-| `reinforce_star_evo.yaml` | REINFORCE* + evolution (primary config) |
+| `CAPO_evo.yaml` | CAPO + evolution (primary config) |
 
-`reinforce_star_evo.yaml` inherits from `default.yaml` via Hydra's `defaults: [default, _self_]`. All parameters can be overridden on the command line.
+`CAPO_evo.yaml` inherits from `default.yaml` via Hydra's `defaults: [default, _self_]`. All parameters can be overridden on the command line.
 
 ### Key parameters
 
@@ -165,7 +165,7 @@ python -m marti.cli.commands.train \
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `advantage_estimator` | `"reinforce_star"` | `reinforce_star` / `group_norm` / `reinforce_baseline` / `gae` |
+| `advantage_estimator` | `"CAPO"` | `CAPO` / `group_norm` / `reinforce_baseline` / `gae` |
 | `n_samples_per_prompt` (k) | `4` | Responses per (task, agent) pair |
 | `gamma` | `1` | Discount factor (1 = no discount, standard for LLM generation) |
 
@@ -193,7 +193,7 @@ python -m marti.cli.commands.train \
 
 #### Population
 
-Defined in `reinforce_star_evo.yaml`:
+Defined in `CAPO_evo.yaml`:
 
 ```yaml
 populations:
@@ -214,10 +214,10 @@ marti/
 │   └── configs/*.yaml            # Configuration files
 ├── controllers/                  # Training orchestration
 │   ├── base_controller.py        # Single-agent controller + fit() loop
-│   └── multi_agent_controller.py # Multi-agent + REINFORCE* advantage + evolution hooks
+│   └── multi_agent_controller.py # Multi-agent + CAPO advantage + evolution hooks
 ├── trainers/                     # RL training logic
 │   ├── experience_maker.py       # Advantage computation (all estimators)
-│   ├── replay_buffer.py          # Buffer + normalize() (L1 for REINFORCE*)
+│   ├── replay_buffer.py          # Buffer + normalize() (L1 for CAPO)
 │   └── ppo/
 │       ├── trainer.py            # PPO training loop
 │       └── actor.py              # Actor Ray worker + weight sync

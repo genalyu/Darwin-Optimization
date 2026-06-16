@@ -51,7 +51,7 @@ class Samples:
     agent_level_scores: Optional[List] = None
     info: Optional[List] = None
     task_ids: Optional[List] = None
-    reinforce_star_advantage: Optional[torch.Tensor] = None
+    CAPO_advantage: Optional[torch.Tensor] = None
 
     @torch.no_grad()
     def to_device(self, device: torch.device) -> None:
@@ -76,8 +76,8 @@ class Samples:
         #     self.num_agent_actions = to(self.num_agent_actions, device)
         if self.agent_level_scores is not None:
             self.agent_level_scores = to(self.agent_level_scores, device)
-        if self.reinforce_star_advantage is not None:
-            self.reinforce_star_advantage = to(self.reinforce_star_advantage, device)
+        if self.CAPO_advantage is not None:
+            self.CAPO_advantage = to(self.CAPO_advantage, device)
 
     def pin_memory(self):
         self.sequences = pin_memory(self.sequences)
@@ -101,8 +101,8 @@ class Samples:
         #     self.num_agent_actions = pin_memory(self.num_agent_actions)
         if self.agent_level_scores is not None:
             self.agent_level_scores = pin_memory(self.agent_level_scores)
-        if self.reinforce_star_advantage is not None:
-            self.reinforce_star_advantage = pin_memory(self.reinforce_star_advantage)
+        if self.CAPO_advantage is not None:
+            self.CAPO_advantage = pin_memory(self.CAPO_advantage)
         return self
 
 

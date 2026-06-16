@@ -424,14 +424,14 @@ class MultiAgentController(BaseController):
 
         sharded_data_refs = [[None for _ in range(world_size)] for _ in range(self.num_agents)]
 
-        # Compute REINFORCE* advantages (three-level hierarchical normalization)
-        if self.args.advantage_estimator == "reinforce_star":
+        # Compute CAPO advantages (three-level hierarchical normalization)
+        if self.args.advantage_estimator == "CAPO":
             for rank in range(world_size):
                 if self.credit_model is None or steps <= self.args.warmup_steps_for_credit:
                     shared_data = all_results[rank]
                 else:
                     shared_data = all_results_with_rewards[rank]
-                self._compute_reinforce_star_advantages(shared_data)
+                self._compute_CAPO_advantages(shared_data)
 
         # Create samples for each agent from samples.info
         for rank in range(world_size):
@@ -493,9 +493,9 @@ class MultiAgentController(BaseController):
             for agent in self.agent_list:
                 batch_vllm_engine_call(agent.vllm_engines, command)
 
-    def _compute_reinforce_star_advantages(self, shared_data):
+    def _compute_CAPO_advantages(self, shared_data):
         """
-        Compute REINFORCE* three-level hierarchical advantages.
+        Compute CAPO three-level hierarchical advantages.
 
         L3: adv3 = (r - mean(r)) / std(r)
             Scope: same (task, agent) group of k responses
@@ -509,7 +509,7 @@ class MultiAgentController(BaseController):
           n=1 (1 agent):              adv2 = adv3
           m=1 (1 task):               adv1 = adv2
 
-        Stores final adv1 in samples.reinforce_star_advantage for each sample.
+        Stores final adv1 in samples.CAPO_advantage for each sample.
         """
         import torch
 
@@ -630,7 +630,7 @@ class MultiAgentController(BaseController):
                 if isinstance(samples, Samples):
                     n = samples.labels.shape[0] if samples.labels is not None else 0
                     if n > 0 and offset + n <= adv1_list[a].numel():
-                        samples.reinforce_star_advantage = adv1_list[a][offset:offset + n]
+                        samples.CAPO_advantage = adv1_list[a][offset:offset + n]
                         offset += n
 
     def compute_average_rewards(self, all_samples):

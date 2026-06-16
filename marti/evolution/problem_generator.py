@@ -9,7 +9,7 @@ Workflow:
   1. Each agent generates 1 problem via vLLM
   2. All agents solve all n problems (each generates k responses)
   3. Score problems via RM or LLM-as-judge
-  4. Return structured data for REINFORCE* advantage computation
+  4. Return structured data for CAPO advantage computation
 """
 import ray
 import torch
@@ -24,7 +24,7 @@ class ProblemGenerator:
     When enabled:
     - Each agent generates 1 problem → n problems total
     - Each agent solves all n problems → k responses per problem
-    - Used as rollout data for REINFORCE* advantage computation
+    - Used as rollout data for CAPO advantage computation
     """
 
     def __init__(self, args, tokenizer=None):

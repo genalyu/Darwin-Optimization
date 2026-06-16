@@ -1,7 +1,7 @@
-# REINFORCE* + Multi-Species Evolutionary Ecosystem
+# CAPO + Multi-Species Evolutionary Ecosystem
 # =================================================
 #
-# This config enables the full evolutionary ecosystem on top of REINFORCE*.
+# This config enables the full evolutionary ecosystem on top of CAPO.
 #
 # Population structure:
 #   a = 2 populations (Qwen-7B + Llama-8B)
@@ -17,14 +17,14 @@
 #   6. Population replacement
 #
 # When evolution_enabled=false:
-#   Equivalent to standard REINFORCE* algorithm (no evolution).
+#   Equivalent to standard CAPO algorithm (no evolution).
 
 defaults:
   - default
   - _self_
 
 agent_workflow: "comas"
-advantage_estimator: "reinforce_star"
+advantage_estimator: "CAPO"
 n_samples_per_prompt: 4  # k=4 responses per (task, agent)
 
 # Evolution settings
