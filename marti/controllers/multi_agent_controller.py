@@ -465,6 +465,31 @@ class MultiAgentController(BaseController):
 
                     sharded_data_refs[agent_id][rank] = ray.put(rank_data)
 
+        # Record experiences for evolution SFT trajectory collection
+        # Collect per-agent samples with rewards before they go into Ray
+        if getattr(self.args, "evolution_enabled", False):
+            try:
+                experiences = []
+                for rank in range(world_size):
+                    if self.credit_model is None or steps <= self.args.warmup_steps_for_credit:
+                        shared_data = all_results[rank]
+                    else:
+                        shared_data = all_results_with_rewards[rank]
+                    if isinstance(shared_data, list) and len(shared_data) > 0 and isinstance(shared_data[0], list):
+                        for agent_id in range(min(self.num_agents, len(shared_data))):
+                            for samples in shared_data[agent_id]:
+                                if isinstance(samples, Samples) and samples.labels is not None:
+                                    experiences.append({
+                                        "sequences": samples.sequences,
+                                        "attention_mask": samples.attention_mask,
+                                        "action_mask": samples.action_mask,
+                                        "info": {"reward": samples.labels},
+                                    })
+                self._last_experiences = experiences
+            except Exception as e:
+                print(f"[Warning] Failed to record experiences: {e}")
+                self._last_experiences = []
+
         return sharded_data_refs, None, credit_status
 
     def apply_agent_level_reward_shaping(self, shared_data):
@@ -762,6 +787,12 @@ class MultiAgentController(BaseController):
                 # === EVOLUTION: Record rewards for fitness ===
                 if self.evolution is not None:
                     self.evolution.record_step_reward(step_result, steps)
+
+                # === EVOLUTION: Record experiences for SFT trajectory collection ===
+                if self.evolution is not None:
+                    experiences = getattr(self, "_last_experiences", [])
+                    if experiences:
+                        self.evolution.record_experiences(experiences)
 
                 if steps % args.eval_steps == 0:
                     logs_dict.update(self.evaluate_tasks(steps))
