@@ -32,7 +32,6 @@ evolution_enabled: true
 evolution_interval: 20           # e: every 20 RL steps
 fitness_lookback_steps: 3        # f: fitness = mean reward of last 3 steps
 selection_top_k: 2               # top-2 agents per population survive
-num_offspring_per_population: 3  # x: 3 offspring per population
 gaussian_noise_levels: [0.0, 0.01, 0.02]  # first MUST be 0.0 (stable copy)
 model_merge_method: "linear"
 model_merge_weights: "fitness_proportional"
@@ -40,6 +39,7 @@ evolution_sft_epochs: 1
 evolution_sft_lr: 1.0e-5
 problem_generation_enabled: true
 problem_scoring_method: "llm_judge"
+problem_scoring_weight: 0.3
 evolution_save_dir: "./ckpt/evolution"
 evolution_log_fitness: true
 

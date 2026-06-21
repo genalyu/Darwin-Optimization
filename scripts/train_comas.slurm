@@ -132,7 +132,10 @@ ray job submit --address="http://localhost:8265" \
     wandb_key="${WANDB_KEY}" \
     wandb_path="${WANDB_PATH}" \
     wandb_project="comas" \
-    wandb_run_name="${EXPERIMENT}" 2>&1 | tee "${LOG_PATH}"
+    wandb_run_name="${EXPERIMENT}" \
+    problem_generation_enabled=False \
+    problem_scoring_weight=0.3 \
+    trajectory_top_ratio=0.5 2>&1 | tee "${LOG_PATH}"
 
 echo "Model Training Finished. Shutting down..."
 ray stop

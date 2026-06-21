@@ -124,6 +124,9 @@ ray job submit --address="http://localhost:8265" \
     agents.1.agent-1.pretrain="${PRETRAIN_POP_A}" \
     agents.2.agent-2.pretrain="${PRETRAIN_POP_B}" \
     agents.3.agent-3.pretrain="${PRETRAIN_POP_B}" \
+    problem_generation_enabled=False \
+    problem_scoring_weight=0.3 \
+    trajectory_top_ratio=0.5 \
     ${EXTRA_OVERRIDES} 2>&1 | tee "${LOG_PATH}"
 
 echo "Experiment ${EXPERIMENT} finished."

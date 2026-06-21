@@ -19,7 +19,7 @@ class TrajectoryCollector:
 
     def __init__(self, args):
         self.args = args
-        self.top_ratio = 0.5  # Keep top 50% of trajectories
+        self.top_ratio = getattr(args, "trajectory_top_ratio", 0.5)
 
     def collect_best_trajectories(
         self,

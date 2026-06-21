@@ -56,7 +56,8 @@ class Agent:
             "llms": self.vllm_engines,
             "tokenizer": self.tokenizer,
             "generate_kwargs": self.generate_kwargs,
-            "is_reasoning_model": self.is_reasoning_model
+            "is_reasoning_model": self.is_reasoning_model,
+            "enable_thinking": getattr(self.agent_config, "enable_thinking", self.is_reasoning_model),
         }
 
     def save_actor_and_critic_model(self, folder="step-final"):

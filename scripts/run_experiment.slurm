@@ -46,11 +46,10 @@ CKPT_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/ckpt"
 LOG_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/run.log"
 
 # >>> CHANGE THESE TO YOUR MODEL PATHS <<<
-PRETRAIN_POP_A="/mnt/user/model/qwen2.5-7b-instruct"   # Population A base model
-PRETRAIN_POP_B="/mnt/user/model/llama-3-8b-instruct"    # Population B base model
+PRETRAIN_POP_A="/public/share/114514/models/Qwen2.5-3B-Instruct"
+PRETRAIN_POP_B="/public/share/114514/models/Qwen2.5-1.5B-Instruct"
 
 WANDB_MODE="offline"
-WANDB_KEY="input_your_wandb_key"
 WANDB_PATH="${ROOT_DIR}/saves/${EXPERIMENT}"
 
 PROMPT_MAX_LEN=8192
@@ -133,7 +132,6 @@ ray job submit --address="http://localhost:8265" \
     extra_eval_tasks=["math","coding","science"] \
     use_wandb=True \
     wandb_mode="${WANDB_MODE}" \
-    wandb_key="${WANDB_KEY}" \
     wandb_path="${WANDB_PATH}" \
     wandb_project="darwin-optimization" \
     wandb_run_name="${EXPERIMENT}" \
@@ -141,6 +139,9 @@ ray job submit --address="http://localhost:8265" \
     agents.1.agent-1.pretrain="${PRETRAIN_POP_A}" \
     agents.2.agent-2.pretrain="${PRETRAIN_POP_B}" \
     agents.3.agent-3.pretrain="${PRETRAIN_POP_B}" \
+    problem_generation_enabled=False \
+    problem_scoring_weight=0.3 \
+    trajectory_top_ratio=0.5 \
     ${EXTRA_OVERRIDES} 2>&1 | tee "${LOG_PATH}"
 
 echo "Experiment ${EXPERIMENT} finished."

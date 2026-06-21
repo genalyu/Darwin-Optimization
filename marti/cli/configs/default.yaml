@@ -192,7 +192,6 @@ evolution_enabled: false
 evolution_interval: 20
 fitness_lookback_steps: 3
 selection_top_k: 2
-num_offspring_per_population: 3
 gaussian_noise_levels: [0.0, 0.01, 0.02]
 model_merge_method: "linear"
 model_merge_weights: "fitness_proportional"
@@ -202,9 +201,11 @@ perturbation_noise_scaling: "param_std" # param_std / approx_fisher / uniform
 perturbation_fisher_decay: 0.9          # EMA decay for approx_fisher
 evolution_sft_epochs: 1
 evolution_sft_lr: 1.0e-5
+trajectory_top_ratio: 0.5
 problem_generation_enabled: false
 problem_generation_prompt: "请生成一道需要多步推理的数学题，题目应该有明确的、可验证的答案。请只输出题目本身，不要输出解答。\n\n题目："
 problem_scoring_method: "llm_judge"
 problem_scoring_model: null
+problem_scoring_weight: 0.3
 evolution_save_dir: "./ckpt/evolution"
 evolution_log_fitness: true

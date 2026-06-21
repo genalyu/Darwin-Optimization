@@ -137,6 +137,34 @@ class EvolutionaryEcosystem:
         print(f"[Evolution] Starting evolution cycle #{self.evolution_step} at step {step}")
         print(f"{'='*60}")
 
+        # Step 0: Agent-generated problems (if enabled)
+        if getattr(self.args, "problem_generation_enabled", False):
+            try:
+                print("[Evolution] Step 0: Generating problems via agents...")
+                k = getattr(self.args, "n_samples_per_prompt", 4)
+                weight = getattr(self.args, "problem_scoring_weight", 0.3)
+
+                problems = self.problem_gen.generate_problems(agent_list)
+                print(f"[Evolution] Generated {len(problems)} problems")
+
+                if problems:
+                    solutions = self.problem_gen.all_agents_solve_all_problems(
+                        agent_list, problems, k=k
+                    )
+                    scores = self.problem_gen.score_solutions(problems, solutions)
+
+                    # Augment reward_history with generated-problem scores
+                    for agent_id, problem_scores in scores.items():
+                        all_scores = []
+                        for pidx, score_list in problem_scores.items():
+                            all_scores.extend(score_list)
+                        if all_scores:
+                            mean_score = float(np.mean(all_scores)) * weight
+                            self.reward_history[agent_id].append(mean_score)
+                            print(f"[Evolution] {agent_id}: problem_gen score = {mean_score:.4f}")
+            except Exception as e:
+                print(f"[Evolution] Problem generation failed, skipping: {e}")
+
         # Step 1: Compute fitness
         fitness_scores = self.selector.compute_fitness(dict(self.reward_history))
         print(f"[Evolution] Fitness scores: {fitness_scores}")
@@ -187,8 +215,24 @@ class EvolutionaryEcosystem:
                 print(f"[Evolution] {pop_name}: Merge failed, skipping reproduction")
                 continue
 
-            # 5c: Gaussian perturbation + reproduction
-            num_offspring = getattr(self.args, "num_offspring_per_population", b)
+            # 5c: Update Fisher information (for approx_fisher noise scaling)
+            if getattr(self.args, "perturbation_noise_scaling", "param_std") == "approx_fisher":
+                try:
+                    if selected:
+                        top_agent_id, top_agent, _ = selected[0]
+                        if top_agent.actor_model_group is not None:
+                            top_worker = top_agent.actor_model_group._actor_handlers[0]
+                            model_ref = top_worker.get_actor_model.remote()
+                            import ray as _ray
+                            model = _ray.get(model_ref)
+                            self.fisher_accum = self.perturber.update_fisher(
+                                self.fisher_accum, model
+                            )
+                            print(f"[Evolution] {pop_name}: Updated Fisher from {top_agent_id}")
+                except Exception as e:
+                    print(f"[Evolution] {pop_name}: Fisher update failed, using fallback: {e}")
+
+            # 5d: Gaussian perturbation + reproduction
             offspring = self.perturber.reproduce(
                 pop_merged, fisher_accum=self.fisher_accum
             )
