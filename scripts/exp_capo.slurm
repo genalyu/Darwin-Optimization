@@ -14,6 +14,10 @@
 # Three-level hierarchical advantage + evolution
 # Usage: sbatch scripts/exp_capo.slurm
 # =============================================================
+# Conda environment
+source /public/home/genalyu/miniconda3/etc/profile.d/conda.sh
+conda activate /public/home/genalyu/miniconda3/envs/do
+
 mkdir -p logs
 echo "=== Running: CAPO + Co-Evolution (Darwin Optimization) ==="
 sbatch scripts/run_experiment.slurm CAPO "$@"

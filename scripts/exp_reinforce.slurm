@@ -15,6 +15,10 @@
 # Each agent does r - mean(r) across k responses (no std div)
 # Usage: sbatch scripts/exp_reinforce.slurm
 # =============================================================
+# Conda environment
+source /public/home/genalyu/miniconda3/etc/profile.d/conda.sh
+conda activate /public/home/genalyu/miniconda3/envs/do
+
 mkdir -p logs
 echo "=== Running: REINFORCE++ + Co-Evolution ==="
 sbatch scripts/run_experiment.slurm reinforce_baseline "$@"

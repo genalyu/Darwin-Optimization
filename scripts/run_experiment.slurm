@@ -23,8 +23,9 @@ mkdir -p logs
 # module load cuda/12.1
 # module load python/3.10
 
-# Activate conda environment (adjust path as needed)
-# source activate darwin  # or: conda activate darwin
+# Conda environment
+source /public/home/genalyu/miniconda3/etc/profile.d/conda.sh
+conda activate /public/home/genalyu/miniconda3/envs/do
 
 ADV_ESTIMATOR=${1:?"Usage: sbatch scripts/run_experiment.slurm <CAPO|group_norm|reinforce_baseline> [extra_overrides]"}
 shift

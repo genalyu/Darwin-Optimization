@@ -20,8 +20,9 @@ mkdir -p logs
 # module load cuda/12.1
 # module load python/3.10
 
-# Activate conda environment (adjust path as needed)
-# source activate darwin  # or: conda activate darwin
+# Conda environment
+source /public/home/genalyu/miniconda3/etc/profile.d/conda.sh
+conda activate /public/home/genalyu/miniconda3/envs/do
 
 ray start --head --port=6379 --dashboard-host=0.0.0.0 --dashboard-port=8265 --include-dashboard=true
 

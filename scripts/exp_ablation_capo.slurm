@@ -14,6 +14,10 @@
 # All under the DO (co-evolution) framework
 # Usage: sbatch scripts/exp_ablation_capo.slurm
 # =============================================================
+# Conda environment
+source /public/home/genalyu/miniconda3/etc/profile.d/conda.sh
+conda activate /public/home/genalyu/miniconda3/envs/do
+
 set -e
 mkdir -p logs
 

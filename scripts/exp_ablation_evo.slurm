@@ -14,6 +14,10 @@
 # All use CAPO advantage estimator
 # Usage: sbatch scripts/exp_ablation_evo.slurm
 # =============================================================
+# Conda environment
+source /public/home/genalyu/miniconda3/etc/profile.d/conda.sh
+conda activate /public/home/genalyu/miniconda3/envs/do
+
 set -e
 mkdir -p logs
 

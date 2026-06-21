@@ -15,6 +15,10 @@
 # Each agent does (r - mean) / std across k=4 responses
 # Usage: sbatch scripts/exp_grpo.slurm
 # =============================================================
+# Conda environment
+source /public/home/genalyu/miniconda3/etc/profile.d/conda.sh
+conda activate /public/home/genalyu/miniconda3/envs/do
+
 mkdir -p logs
 echo "=== Running: GRPO + Co-Evolution ==="
 sbatch scripts/run_experiment.slurm group_norm "$@"
