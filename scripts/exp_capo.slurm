@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=256G
 #SBATCH --time=96:00:00
-#SBATCH --partition=gpu
+#SBATCH --partition=H200
 # =============================================================
 # Experiment 1: CAPO + Co-Evolution (Full Darwin Optimization)
 # Three-level hierarchical advantage + evolution
