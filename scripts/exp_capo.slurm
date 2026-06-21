@@ -7,7 +7,7 @@
 #SBATCH --gpus-per-node=4
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=256G
-#SBATCH --time=48:00:00
+#SBATCH --time=96:00:00
 #SBATCH --partition=gpu
 # =============================================================
 # Experiment 1: CAPO + Co-Evolution (Full Darwin Optimization)
@@ -85,7 +85,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.save_path="${SAVE_PATH}" \
     default_agent.micro_train_batch_size=2 \
     default_agent.train_batch_size=64 \
-    default_agent.num_episodes=1 \
+    default_agent.num_episodes=2 \
     default_agent.save_steps=50 \
     default_agent.eval_steps=10 \
     default_agent.logging_steps=1 \
@@ -94,7 +94,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.rollout_batch_size=64 \
     default_agent.training_mode="rl" \
     default_agent.n_samples_per_prompt=4 \
-    default_agent.max_epochs=1 \
+    default_agent.max_epochs=2 \
     default_agent.prompt_max_len=${PROMPT_MAX_LEN} \
     default_agent.generate_max_len=${GENERATE_MAX_LEN} \
     default_agent.temperature=1.0 \
