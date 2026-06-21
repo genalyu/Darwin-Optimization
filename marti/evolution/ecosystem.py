@@ -142,7 +142,6 @@ class EvolutionaryEcosystem:
             try:
                 print("[Evolution] Step 0: Generating problems via agents...")
                 k = getattr(self.args, "n_samples_per_prompt", 4)
-                weight = getattr(self.args, "problem_scoring_weight", 0.3)
 
                 problems = self.problem_gen.generate_problems(agent_list)
                 print(f"[Evolution] Generated {len(problems)} problems")
@@ -159,7 +158,7 @@ class EvolutionaryEcosystem:
                         for pidx, score_list in problem_scores.items():
                             all_scores.extend(score_list)
                         if all_scores:
-                            mean_score = float(np.mean(all_scores)) * weight
+                            mean_score = float(np.mean(all_scores))
                             self.reward_history[agent_id].append(mean_score)
                             print(f"[Evolution] {agent_id}: problem_gen score = {mean_score:.4f}")
             except Exception as e:

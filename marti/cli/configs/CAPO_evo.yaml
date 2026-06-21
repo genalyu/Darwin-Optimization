@@ -39,7 +39,6 @@ evolution_sft_epochs: 1
 evolution_sft_lr: 1.0e-5
 problem_generation_enabled: true
 problem_scoring_method: "llm_judge"
-problem_scoring_weight: 0.3
 evolution_save_dir: "./ckpt/evolution"
 evolution_log_fitness: true
 

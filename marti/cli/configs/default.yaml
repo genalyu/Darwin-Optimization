@@ -206,6 +206,5 @@ problem_generation_enabled: false
 problem_generation_prompt: "请生成一道需要多步推理的数学题，题目应该有明确的、可验证的答案。请只输出题目本身，不要输出解答。\n\n题目："
 problem_scoring_method: "llm_judge"
 problem_scoring_model: null
-problem_scoring_weight: 0.3
 evolution_save_dir: "./ckpt/evolution"
 evolution_log_fitness: true
