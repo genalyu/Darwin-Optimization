@@ -4,11 +4,12 @@ Evolutionary Ecosystem — Core Orchestrator.
 Coordinates the complete evolution cycle:
   1. Compute fitness (last f steps)
   2. Natural selection: top-k per population
-  3. Collect best RL trajectories → SFT
+  3. Collect best RL trajectories
   4. Model merge (per population)
   5. Gaussian perturbation + reproduction
   6. Population replacement
-  7. Return updated agent_list
+  7. SFT on best trajectories (fine-tune offspring)
+  8. Return updated agent_list
 """
 import os
 import json
@@ -198,13 +199,7 @@ class EvolutionaryEcosystem:
                 print(f"[Evolution] {pop_name}: No selected agents, skipping")
                 continue
 
-            # 5a: SFT on best trajectories
-            if best_trajectories:
-                self.sft_trainer.train_on_best_trajectories(
-                    pop_name, selected, best_trajectories
-                )
-
-            # 5b: Model merge
+            # 5a: Model merge
             merged_weights = self.merger.merge_per_population(
                 {pop_name: selected}
             )
@@ -214,7 +209,7 @@ class EvolutionaryEcosystem:
                 print(f"[Evolution] {pop_name}: Merge failed, skipping reproduction")
                 continue
 
-            # 5c: Update Fisher information (for approx_fisher noise scaling)
+            # 5b: Update Fisher information (for approx_fisher noise scaling)
             if getattr(self.args, "perturbation_noise_scaling", "param_std") == "approx_fisher":
                 try:
                     if selected:
@@ -231,17 +226,23 @@ class EvolutionaryEcosystem:
                 except Exception as e:
                     print(f"[Evolution] {pop_name}: Fisher update failed, using fallback: {e}")
 
-            # 5d: Gaussian perturbation + reproduction
+            # 5c: Gaussian perturbation + reproduction
             offspring = self.perturber.reproduce(
                 pop_merged, fisher_accum=self.fisher_accum
             )
             print(f"[Evolution] {pop_name}: Generated {len(offspring)} offspring")
 
-            # 5d: Population replacement
+            # 5d: Population replacement (load perturbed weights into agents)
             new_pop_agents = self.population_mgr.rebuild_population(
                 pop_name, offspring, pop_agents, b
             )
             print(f"[Evolution] {pop_name}: Rebuilt population ({len(new_pop_agents)} agents)")
+
+            # 5e: SFT on best trajectories (fine-tune offspring before next RL cycle)
+            if best_trajectories:
+                self.sft_trainer.train_on_best_trajectories(
+                    pop_name, selected, best_trajectories
+                )
 
         # Step 6: Clear experience history (keep it fresh)
         self.experience_history = []

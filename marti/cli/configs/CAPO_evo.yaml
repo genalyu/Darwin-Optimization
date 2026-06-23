@@ -11,10 +11,10 @@
 # Evolution cycle (every e=20 RL steps):
 #   1. Compute fitness (last f=3 steps)
 #   2. Natural selection: top-k=2 per population
-#   3. SFT on best RL trajectories
-#   4. Model merge (per population)
-#   5. Gaussian perturbation (noise_levels: [0.0, 0.01, 0.02])
-#   6. Population replacement
+#   3. Model merge (per population)
+#   4. Gaussian perturbation (noise_levels: [0.0, 0.01, 0.02])
+#   5. Population replacement
+#   6. SFT on best RL trajectories (fine-tune offspring)
 #
 # When evolution_enabled=false:
 #   Equivalent to standard CAPO algorithm (no evolution).
