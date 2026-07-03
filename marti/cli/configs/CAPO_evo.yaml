@@ -4,9 +4,9 @@
 # This config enables the full evolutionary ecosystem on top of CAPO.
 #
 # Population structure:
-#   a = 2 populations (Qwen-7B + Llama-8B)
-#   b = 2 agents per population
-#   n = a * b = 4 total agents
+#   a = 2 populations
+#   b = 3 agents per population
+#   n = a * b = 6 total agents
 #
 # Evolution cycle (every e=20 RL steps):
 #   1. Compute fitness (last f=3 steps)
@@ -47,14 +47,18 @@ workflow_args:
   num_rounds: 2
   num_references: 2
 
-# Population definition: a=2 populations, b=2 agents each
+# Population definition: a=2 populations, b=3 agents each
 # Agents with the same pretrain form one population (species)
 agents:
   - agent-0:
-      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"
+      pretrain: "/mnt/user/model/qwen2.5-7b-instruct"
   - agent-1:
-      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"
+      pretrain: "/mnt/user/model/qwen2.5-7b-instruct"
   - agent-2:
-      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"
+      pretrain: "/mnt/user/model/qwen2.5-7b-instruct"
   - agent-3:
-      pretrain: "/mnt/user/model/qwen2.5-3b-instruct"
+      pretrain: "/mnt/user/model/llama-3-8b-instruct"
+  - agent-4:
+      pretrain: "/mnt/user/model/llama-3-8b-instruct"
+  - agent-5:
+      pretrain: "/mnt/user/model/llama-3-8b-instruct"

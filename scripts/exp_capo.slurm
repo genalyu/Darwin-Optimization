@@ -127,8 +127,10 @@ ray job submit --address="http://localhost:8265" \
     wandb_run_name="${EXPERIMENT}" \
     agents.0.agent-0.pretrain="${PRETRAIN_POP_A}" \
     agents.1.agent-1.pretrain="${PRETRAIN_POP_A}" \
-    agents.2.agent-2.pretrain="${PRETRAIN_POP_B}" \
+    agents.2.agent-2.pretrain="${PRETRAIN_POP_A}" \
     agents.3.agent-3.pretrain="${PRETRAIN_POP_B}" \
+    agents.4.agent-4.pretrain="${PRETRAIN_POP_B}" \
+    agents.5.agent-5.pretrain="${PRETRAIN_POP_B}" \
     problem_generation_enabled=False \
     trajectory_top_ratio=0.5 \
     ${EXTRA_OVERRIDES} 2>&1 | tee "${LOG_PATH}"

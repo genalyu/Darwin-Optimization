@@ -132,8 +132,10 @@ run_variant() {
         wandb_run_name="${EXPERIMENT}" \
         agents.0.agent-0.pretrain="${PRETRAIN_POP_A}" \
         agents.1.agent-1.pretrain="${PRETRAIN_POP_A}" \
-        agents.2.agent-2.pretrain="${PRETRAIN_POP_B}" \
+        agents.2.agent-2.pretrain="${PRETRAIN_POP_A}" \
         agents.3.agent-3.pretrain="${PRETRAIN_POP_B}" \
+        agents.4.agent-4.pretrain="${PRETRAIN_POP_B}" \
+        agents.5.agent-5.pretrain="${PRETRAIN_POP_B}" \
         problem_generation_enabled=False \
         trajectory_top_ratio=0.5 \
         ${EXTRA} 2>&1 | tee "${LOG_PATH}"
@@ -158,10 +160,10 @@ run_variant "C3_capo_k1_m1" \
     default_agent.rollout_batch_size=4 \
     default_agent.train_batch_size=4
 
-# C4: n=2 (2 agents)
-run_variant "C4_capo_n2" \
-    agents.0.agent-0.pretrain="/public/share/114514/models/Qwen2.5-3B-Instruct" \
-    agents.1.agent-1.pretrain="/public/share/114514/models/Qwen2.5-1.5B-Instruct"
+# C4: n=2 per population (4 agents total) — requires separate YAML config
+# Cannot reduce agent count via CLI overrides alone.
+# Create a CAPO_evo_n2.yaml with 4 agents, then:
+#   run_variant "C4_capo_n2" --config-name "CAPO_evo_n2"
 
 # C5: Full CAPO (reference)
 run_variant "C5_capo_full"
