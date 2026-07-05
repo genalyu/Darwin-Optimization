@@ -55,6 +55,14 @@ def get_kwargs(
             temporal_adj_mat = [[0 for j in range(N)] for i in range(N)]
             spatial_adj_mats.append(spatial_adj_mat)
             temporal_adj_mats.append(temporal_adj_mat)
+    elif args.agent_workflow == 'parallel':
+        # Pure parallel: each agent acts independently, no inter-agent edges.
+        # Single-turn (num_rounds=1) by default.
+        for turn_id in range(args.workflow_args.num_rounds):
+            spatial_adj_mat = [[1 if i == j else 0 for j in range(N)] for i in range(N)]
+            temporal_adj_mat = [[0 for j in range(N)] for i in range(N)]
+            spatial_adj_mats.append(spatial_adj_mat)
+            temporal_adj_mats.append(temporal_adj_mat)
     else:
         raise NotImplementedError(f"The workflow {args.agent_workflow} is not implemented yet")
 

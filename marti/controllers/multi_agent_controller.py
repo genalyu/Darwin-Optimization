@@ -37,9 +37,9 @@ class MultiAgentController(BaseController):
             for agent_id, agent_config in agent_dict.items():
                 self.agent_configs.append([agent_id, agent_config])
 
-        if self.args.agent_workflow in ["multi-agents-debate", "mixture-of-agents", "comas"]:
+        if self.args.agent_workflow in ["multi-agents-debate", "mixture-of-agents", "comas", "parallel"]:
             self.args.credit_model = None
-            print("Credit model is not supported for Multi-Agents-Debate and Mixture-of-Agents. Set Credit model to None.")
+            print("Credit model is not supported for multi-agent workflows. Set Credit model to None.")
 
         if self.args.credit_model == "prime":
             self.credit_model = self._init_prime()
@@ -458,7 +458,7 @@ class MultiAgentController(BaseController):
                 for agent_id in range(self.num_agents):
                     if isinstance(shared_data[0], Samples) and self.args.agent_workflow in ["chain-of-agents", "mixture-of-agents"]:
                         rank_data = [samples.info[agent_id] for samples in shared_data]
-                    elif isinstance(shared_data[0], list) and self.args.agent_workflow == "multi-agents-debate":
+                    elif isinstance(shared_data[0], list) and self.args.agent_workflow in ["multi-agents-debate", "parallel"]:
                         rank_data = shared_data[agent_id]
                     elif isinstance(shared_data[0], list) and self.args.agent_workflow == "comas":
                         rank_data = shared_data[agent_id]

@@ -189,7 +189,7 @@ perf: false
 
 ### Evolutionary Ecosystem
 evolution_enabled: false
-evolution_interval: 20
+evolution_interval: 5
 fitness_lookback_steps: 3
 selection_top_k: 2
 gaussian_noise_levels: [0.0, 0.01, 0.02]

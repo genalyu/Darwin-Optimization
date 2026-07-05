@@ -37,6 +37,9 @@ export HYDRA_FULL_ERROR=1
 export CUDA_LAUNCH_BLOCKING=1
 export NCCL_DEBUG=WARN
 
+# GPUs visible to this experiment. Adjust if you want a subset of the machine.
+export CUDA_VISIBLE_DEVICES=0,1,2,3
+
 ENV_JSON=$(cat <<EOF
 {
   "working_dir": "${ROOT_DIR}",
@@ -52,6 +55,7 @@ ray job submit --address="http://localhost:8265" \
     --runtime-env-json="${ENV_JSON}" \
     -- python -m marti.cli.commands.train --config-name "CAPO_evo" \
     advantage_estimator="CAPO" \
+    agent_workflow="parallel" \
     workflow_version=old \
     parallel_loading=True \
     default_agent.is_reasoning_model=False \

@@ -8,7 +8,7 @@
 #   b = 3 agents per population
 #   n = a * b = 6 total agents
 #
-# Evolution cycle (every e=20 RL steps):
+# Evolution cycle :
 #   1. Compute fitness (last f=3 steps)
 #   2. Natural selection: top-k=2 per population
 #   3. Model merge (per population)
@@ -23,13 +23,13 @@ defaults:
   - default
   - _self_
 
-agent_workflow: "comas"
+agent_workflow: "parallel"  # parallel 
 advantage_estimator: "CAPO"
 n_samples_per_prompt: 4  # k=4 responses per (task, agent)
 
 # Evolution settings
 evolution_enabled: true
-evolution_interval: 20           # e: every 20 RL steps
+evolution_interval: 5           # e: every n RL steps
 fitness_lookback_steps: 3        # f: fitness = mean reward of last 3 steps
 selection_top_k: 2               # top-2 agents per population survive
 gaussian_noise_levels: [0.0, 0.01, 0.02]  # first MUST be 0.0 (stable copy)
@@ -44,7 +44,7 @@ evolution_log_fitness: true
 
 workflow_args:
   template_id: -1
-  num_rounds: 2
+  num_rounds: 1
   num_references: 2
 
 # Population definition: a=2 populations, b=3 agents each

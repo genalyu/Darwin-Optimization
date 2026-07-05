@@ -89,7 +89,7 @@ def train(cfg: DictConfig):
     agent_workflow = cfg.get("agent_workflow", "base")
     if agent_workflow == "base":
         controller_class = BaseController
-    elif agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents", "comas"]:
+    elif agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents", "comas", "parallel"]:
         controller_class = MultiAgentController
     else:
         raise NotImplementedError

@@ -13,6 +13,7 @@ from marti.worlds.workflows.chain import MultiAgentChain
 from marti.worlds.workflows.debate import MultiAgentDebate
 from marti.worlds.workflows.mixture import MultiAgentMixture
 from marti.worlds.workflows.comas import CoMASEnvironment
+from marti.worlds.workflows.parallel import MultiAgentParallel
 from marti.verifiers.auto_reward_alloc import MultiAgentRewardAllocation
 from marti.verifiers.comas_reward import CoMASReward
 
@@ -36,7 +37,7 @@ class MultiAgentWorld(BaseWorld):
         print("workflow args", self.workflow_args)
         self.num_agents = len(self.agents)
 
-        if self.args.agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents"]:
+        if self.args.agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents", "parallel"]:
             self.reward_alloc = MultiAgentRewardAllocation(**self.args.reward_alloc)
             self.reward_alloc_eval = MultiAgentRewardAllocation()
 
@@ -49,7 +50,8 @@ class MultiAgentWorld(BaseWorld):
             "multi-agents-debate": MultiAgentDebate,
             "chain-of-agents": MultiAgentChain,
             "mixture-of-agents": MultiAgentMixture,
-            "comas": CoMASEnvironment
+            "comas": CoMASEnvironment,
+            "parallel": MultiAgentParallel,
         }
         if self.args.workflow_version == "old":
             self.workflow_class = self.name2workflow[self.args.agent_workflow]
@@ -96,7 +98,7 @@ class MultiAgentWorld(BaseWorld):
         group_history = group_game.get_history()
 
         # original implementation
-        if self.args.agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents"]:
+        if self.args.agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents", "parallel"]:
             _, outcome_rewards = self.reward_alloc_eval.run(
                 group_history,
                 all_labels,
@@ -186,7 +188,7 @@ class MultiAgentWorld(BaseWorld):
         group_game.run(all_prompts, all_tasks, **group_args)
         group_history = group_game.get_history()
 
-        if self.args.agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents"]:
+        if self.args.agent_workflow in ["multi-agents-debate", "chain-of-agents", "mixture-of-agents", "parallel"]:
             local_rewards, outcome_rewards = self.reward_alloc.run(
                 group_history,
                 all_labels,
@@ -302,7 +304,7 @@ class MultiAgentWorld(BaseWorld):
                 batch_samples.info = info
                 samples_list.append(batch_samples)
 
-        elif self.args.agent_workflow == "multi-agents-debate":
+        elif self.args.agent_workflow in ["multi-agents-debate", "parallel"]:
             agent_results = [{"prompts": [], "outputs": [], "labels": [], "task_ids": []} for _ in range(self.num_agents)]
             # num_problems, num_turns, num_agents
             for problem_id, agent_data in enumerate(all_meta_data):
