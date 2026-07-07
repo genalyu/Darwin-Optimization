@@ -30,8 +30,8 @@ PRETRAIN_POP_B="/root/autodl-tmp/models/llama3.2_3b"
 WANDB_MODE="online"
 WANDB_KEY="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"
 WANDB_PATH="/root/autodl-tmp/saves/${EXPERIMENT}"
-PROMPT_MAX_LEN=8192
-GENERATE_MAX_LEN=4096
+PROMPT_MAX_LEN=4096
+GENERATE_MAX_LEN=2048
 
 export PYTORCH_NVML_BASED_CUDA_CHECK=1
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
@@ -53,13 +53,13 @@ if [ "$NUM_GPUS" -ge 2 ]; then
     VLLM_TP=${NUM_GPUS}
     ZERO_STAGE=3
     SYNC_BACKEND="nccl"
-    VLLM_GPU_MEM=0.4
+    VLLM_GPU_MEM=0.12
 else
     VLLM_NUM_ENGINES=1
     VLLM_TP=1
     ZERO_STAGE=1
     SYNC_BACKEND="gloo"
-    VLLM_GPU_MEM=0.4
+    VLLM_GPU_MEM=0.12
 fi
 
 echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_node=${GPU_PER_NODE}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
@@ -117,7 +117,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.micro_rollout_batch_size=2 \
     default_agent.rollout_batch_size=64 \
     default_agent.training_mode="rl" \
-    default_agent.n_samples_per_prompt=4 \
+    default_agent.n_samples_per_prompt=2 \
     default_agent.max_epochs=1 \
     default_agent.prompt_max_len=${PROMPT_MAX_LEN} \
     default_agent.generate_max_len=${GENERATE_MAX_LEN} \
