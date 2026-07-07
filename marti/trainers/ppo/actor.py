@@ -537,17 +537,32 @@ class ActorModelRayActor(BasePPORole):
             save_path if save_path is not None else args.save_path,
         )
 
+    def _is_lora_model(self):
+        """Check if the underlying model uses LoRA."""
+        model = self.actor.model.module
+        return hasattr(model, 'peft_config')
+
     def get_state_dict(self):
         """
-        Collect the full state dict from this actor worker.
+        Collect the state dict from this actor worker.
+
+        - LoRA enabled: returns only adapter weights (lora_A, lora_B), ~1% of full model.
+          This ensures evolution (merge/perturbation) only modifies adapter weights,
+          keeping the frozen base model intact.
+        - LoRA disabled: returns full model weights.
 
         Handles DeepSpeed ZeRO-3 by gathering all parameters.
         Returns: {param_name: tensor} on CPU
         """
         state_dict = {}
         model = self.actor.model.module
+        is_lora = self._is_lora_model()
 
         for name, param in model.named_parameters():
+            # LoRA: skip frozen base model, only collect adapter params
+            if is_lora and 'lora_' not in name:
+                continue
+
             with deepspeed.zero.GatheredParameters(
                 [param], enabled=self.args.zero_stage == 3
             ):
@@ -559,14 +574,23 @@ class ActorModelRayActor(BasePPORole):
         """
         Load a new state dict into this actor worker.
 
+        - LoRA enabled: only loads adapter weights (matching lora_A/lora_B params).
+          Frozen base model weights are untouched.
+        - LoRA disabled: loads all matching parameters.
+
         Handles DeepSpeed ZeRO-3 by gathering parameters before copying.
 
         Args:
             new_state_dict: {param_name: tensor} to load
         """
         model = self.actor.model.module
+        is_lora = self._is_lora_model()
 
         for name, param in model.named_parameters():
+            # LoRA: skip frozen base model, only load adapter params
+            if is_lora and 'lora_' not in name:
+                continue
+
             if name in new_state_dict:
                 with deepspeed.zero.GatheredParameters(
                     [param], enabled=self.args.zero_stage == 3

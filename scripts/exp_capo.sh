@@ -136,6 +136,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.adam_offload=True \
     default_agent.gradient_checkpointing=True \
     default_agent.ckpt_path="${CKPT_PATH}" \
+    default_agent.lora_rank=32 \
     packing_samples=True \
     mask_truncated_completions=True \
     shared_agents=False \
