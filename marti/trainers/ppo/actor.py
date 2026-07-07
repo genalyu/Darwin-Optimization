@@ -254,11 +254,27 @@ class ActorPPOTrainer(PPOTrainer):
         }
         return status
 
+    def _translate_peft_name(self, name):
+        """Translate PEFT parameter name to vLLM-compatible name.
+
+        PEFT wraps model as PeftModel → base_model.model.<original_name>.
+        After merge_adapter(), base layer weights are at:
+          base_model.model.model.layers.0.self_attn.q_proj.base_layer.weight
+        We strip the PEFT prefix and base_layer wrapper.
+        """
+        # Strip PEFT wrapper prefix
+        vllm_name = name
+        if vllm_name.startswith('base_model.model.'):
+            vllm_name = vllm_name[len('base_model.model.'):]
+        # Handle base_layer wrapper: ...q_proj.base_layer.weight → ...q_proj.weight
+        vllm_name = vllm_name.replace('.base_layer.', '.')
+        return vllm_name
+
     def _broadcast_to_vllm(self):
         if self.args.vllm_enable_sleep:
             from marti.models.vllm.engine import batch_vllm_engine_call
             batch_vllm_engine_call(self.vllm_engines, "wake_up")
-        
+
         use_prefix_cache = getattr(self.args, "enable_prefix_caching", False)
         cache_reset_refs = []
         if use_prefix_cache and torch.distributed.get_rank() == 0:
@@ -269,27 +285,32 @@ class ActorPPOTrainer(PPOTrainer):
         # avoid OOM
         torch.cuda.empty_cache()
         model = self.actor.model.module
+        is_lora = self._is_lora_model()
+
+        # LoRA: merge adapter into base model for broadcasting
+        if is_lora:
+            model.merge_adapter()
+
         count, num_params = 0, len(list(model.named_parameters()))
 
-        def _broadcast_param(param, count, num_params):
+        def _broadcast_param(param, vllm_name, count, num_params):
             use_ray = getattr(self.args, "vllm_sync_with_ray", False)
             # Fire all vllm engines for broadcast
             if torch.distributed.get_rank() == 0:
                 shape = param.shape if self.args.zero_stage != 3 else param.ds_shape
                 refs = [
-                    engine.update_weight.remote(name, dtype=param.dtype, shape=shape, empty_cache=count == num_params)
+                    engine.update_weight.remote(vllm_name, dtype=param.dtype, shape=shape, empty_cache=count == num_params)
                     for engine in self.vllm_engines
                 ]
 
                 if use_ray:
                     import ray.util.collective as collective
-
                     collective.broadcast(param.data, 0, group_name=self._model_update_group)
                 else:
                     torch.distributed.broadcast(param.data, 0, group=self._model_update_group)
                 ray.get(refs)
 
-        def _handle_cuda_ipc(param, count, num_params):
+        def _handle_cuda_ipc(param, vllm_name, count, num_params):
             from torch.multiprocessing.reductions import reduce_tensor
 
             weight = param.data.clone()
@@ -307,7 +328,7 @@ class ActorPPOTrainer(PPOTrainer):
                 shape = param.shape if self.strategy.args.zero_stage != 3 else param.ds_shape
                 refs = [
                     engine.update_weight_cuda_ipc.remote(
-                        name,
+                        vllm_name,
                         dtype=param.dtype,
                         shape=shape,
                         ipc_handles=ipc_handles,
@@ -319,33 +340,27 @@ class ActorPPOTrainer(PPOTrainer):
             torch_dist_barrier_and_cuda_sync()
 
         for name, param in model.named_parameters():
+            # LoRA: skip adapter params and base_layer wrappers
+            if is_lora and ('lora_A' in name or 'lora_B' in name):
+                num_params -= 1
+                continue
+
             count += 1  # empty_cache at last param
 
+            # Translate parameter name for vLLM
+            vllm_name = self._translate_peft_name(name) if is_lora else name
+
             # For ZeRO-3, allgather sharded parameter and broadcast to all vllm engines by rank 0
-            # if self.args.ds_tensor_parallel_size > 1:
-            #     with deepspeed.module_inject.layers.GatherReplacedLayerParams([param], model, enabled=True):
-            #         _broadcast_param(param, count, num_params)
-            # else:
             if not self.use_cuda_ipc:
                 with deepspeed.zero.GatheredParameters([param], enabled=self.args.zero_stage == 3):
-                    _broadcast_param(param, count, num_params)
+                    _broadcast_param(param, vllm_name, count, num_params)
             else:
                 with deepspeed.zero.GatheredParameters([param], enabled=self.strategy.args.zero_stage == 3):
-                    _handle_cuda_ipc(param, count, num_params)
+                    _handle_cuda_ipc(param, vllm_name, count, num_params)
 
-            # Fire all vllm engines for broadcast
-            # if torch.distributed.get_rank() == 0:
-            #     shape = param.shape if self.args.zero_stage != 3 else param.ds_shape
-            #     refs = [
-            #         engine.update_weight.remote(name, dtype=param.dtype, shape=shape, empty_cache=count == num_params)
-            #         for engine in self.vllm_engines
-            #     ]
-
-            # # For ZeRO-3, allgather sharded parameter and broadcast to all vllm engines by rank 0
-            # with deepspeed.zero.GatheredParameters([param], enabled=self.args.zero_stage == 3):
-            #     if torch.distributed.get_rank() == 0:
-            #         torch.distributed.broadcast(param.data, 0, group=self._model_update_group)
-            #         ray.get(refs)
+        # LoRA: unmerge to restore adapter separation
+        if is_lora:
+            model.unmerge_adapter()
 
         if cache_reset_refs:
             ray.get(cache_reset_refs)
@@ -603,6 +618,77 @@ class ActorModelRayActor(BasePPORole):
             self.trainer._broadcast_to_vllm()
         elif hasattr(self, '_broadcast_to_vllm'):
             self._broadcast_to_vllm()
+
+    def load_adapter(self, adapter_state_dict):
+        """Load a LoRA adapter's weights into the shared model.
+
+        For shared DeepSpeed engines: each agent's adapter is loaded
+        before training, then saved after. The base model stays unchanged.
+
+        Args:
+            adapter_state_dict: dict of adapter parameter tensors (CPU)
+        """
+        if adapter_state_dict is None:
+            return
+
+        model = self.actor.model.module
+        if hasattr(model, 'peft_config'):
+            from peft import set_peft_model_state_dict
+            # PEFT expects state dict without 'base_model.model.' prefix
+            clean_dict = {}
+            for k, v in adapter_state_dict.items():
+                clean_key = k.replace('base_model.model.', '', 1) if k.startswith('base_model.model.') else k
+                clean_dict[clean_key] = v
+            set_peft_model_state_dict(model, clean_dict)
+        else:
+            # No LoRA: replace full model weights (slow, for non-LoRA shared mode)
+            self.load_state_dict(adapter_state_dict)
+
+    def save_adapter(self):
+        """Save the current LoRA adapter's weights.
+
+        Returns:
+            dict of adapter parameter tensors on CPU
+        """
+        model = self.actor.model.module
+        if hasattr(model, 'peft_config'):
+            from peft import get_peft_model_state_dict
+            state_dict = get_peft_model_state_dict(model)
+            # Move to CPU for storage
+            return {k: v.cpu() for k, v in state_dict.items()}
+        else:
+            # No LoRA: save full model weights
+            return self.get_state_dict()
+
+    def unload_adapter(self):
+        """Reset adapter weights to initialization (for clean swap to next agent).
+
+        lora_A → Kaiming uniform (original init)
+        lora_B → zeros (original init, so adapter output is zero)
+        """
+        model = self.actor.model.module
+        if not hasattr(model, 'peft_config'):
+            return
+
+        for name, param in model.named_parameters():
+            if 'lora_A' in name:
+                with deepspeed.zero.GatheredParameters(
+                    [param], enabled=self.args.zero_stage == 3
+                ):
+                    torch.nn.init.kaiming_uniform_(param.data, a=math.sqrt(5))
+            elif 'lora_B' in name:
+                with deepspeed.zero.GatheredParameters(
+                    [param], enabled=self.args.zero_stage == 3
+                ):
+                    param.data.zero_()
+
+    def broadcast_to_vllm(self):
+        """Remote-callable method to sync model weights to vLLM engines.
+
+        Used by the controller for shared engine setups where weight sync
+        needs to be triggered between agent generations.
+        """
+        self._broadcast_to_vllm()
 
     def sft_on_trajectories(self, trajectories, epochs=1, lr=1e-5):
         """

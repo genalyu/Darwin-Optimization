@@ -53,7 +53,11 @@ class MultiAgentController(BaseController):
         else:
             self.shared_tokenizer = None
 
-        self.agent_list = self._init_agents_parallel() if self.args.parallel_loading else self._init_agents_sequential()
+        self.agent_list = (
+            self._init_populations_shared()
+            if getattr(self.args, "shared_deepspeed_engines", False)
+            else (self._init_agents_parallel() if self.args.parallel_loading else self._init_agents_sequential())
+        )
 
         self.num_agents = len(self.agent_list)
 
@@ -354,6 +358,155 @@ class MultiAgentController(BaseController):
         )
 
         return agent
+
+    def _init_population(self, pop_id, pretrain, agent_configs, global_config):
+        """Create one set of shared engines for a population, then lightweight Agent objects.
+
+        Each population gets:
+        - 1 DeepSpeed actor engine group (shared across all agents in population)
+        - 1 reference model group (shared)
+        - 1 vLLM engine (shared)
+        - 1 tokenizer (shared)
+        - N Agent objects (one per agent, each only stores its own LoRA adapter)
+
+        Training is sequential within a population:
+        load_adapter(agent_i) → train → save_adapter → next agent
+        """
+        # Use first agent's config for shared engine creation
+        first_config = agent_configs[0][1]
+        for key, value in global_config.default_agent.items():
+            if key not in first_config:
+                first_config[key] = value
+
+        # 1. Tokenizer (shared)
+        tokenizer = get_tokenizer(
+            pretrain, None, "left", self.strategy,
+            use_fast=not first_config.disable_fast_tokenizer)
+
+        generate_kwargs = {
+            "do_sample": True,
+            "max_new_tokens": first_config.generate_max_len,
+            "max_length": first_config.max_len,
+            "temperature": first_config.temperature,
+            "top_p": first_config.top_p,
+            "pad_token_id": tokenizer.pad_token_id,
+            "eos_token_id": tokenizer.eos_token_id,
+        }
+
+        # 2. Placement group (shared across actor + ref + vllm)
+        pg = None
+        if first_config.colocate_actor_ref or first_config.colocate_all_models:
+            bundles = [{"GPU": 1, "CPU": 1} for _ in range(
+                first_config.actor_num_nodes * first_config.actor_num_gpus_per_node)]
+            pg = placement_group(bundles, strategy="PACK")
+            ray.get(pg.ready())
+
+        # 3. vLLM engines (1 per population)
+        vllm_engines = None
+        if first_config.vllm_num_engines is not None and first_config.vllm_num_engines > 0:
+            max_len = first_config.max_len if first_config.max_len else \
+                first_config.prompt_max_len + first_config.generate_max_len
+            vllm_engines = create_vllm_engines(
+                1,  # only 1 engine per population
+                first_config.vllm_tensor_parallel_size,
+                pretrain,
+                self.get_seed(1),
+                first_config.enable_prefix_caching,
+                first_config.enforce_eager,
+                max_len,
+                pg,
+                first_config.vllm_gpu_memory_utilization,
+                first_config.vllm_enable_sleep
+            )
+
+        # 4. DeepSpeed actor model (1 per population)
+        actor_model = PPORayActorGroup(
+            first_config.actor_num_nodes,
+            first_config.actor_num_gpus_per_node,
+            ActorModelRayActor,
+            pg=pg,
+            num_gpus_per_actor=0.2 if pg else 1,
+        )
+
+        # 5. Reference model (1 per population)
+        ref_model = PPORayActorGroup(
+            first_config.ref_num_nodes,
+            first_config.ref_num_gpus_per_node,
+            ReferenceModelRayActor,
+            pg=pg,
+            num_gpus_per_actor=0.2 if pg else 1,
+        )
+
+        # 6. Initialize shared models
+        eos_token_id = tokenizer.eos_token_id
+
+        refs = ref_model.async_init_model_from_pretrained(
+            self.strategy, pretrain)
+        ray.get(refs)
+
+        refs = actor_model.async_init_model_from_pretrained(
+            self.strategy, pretrain,
+            self._max_steps, rolename=f"actor_{pop_id}",
+            eos_token_id=eos_token_id)
+        ray.get(refs)
+
+        # Initialize trainers with shared vLLM engines
+        refs = actor_model.async_init_actor_trainer(
+            None,           # no critic (CAPO doesn't use it)
+            ref_model,      # reference model group
+            None,           # no reward models
+            None,           # no remote_rm_url
+            vllm_engines=vllm_engines
+        )
+        ray.get(refs)
+
+        # 7. Create lightweight Agent objects (one per agent, sharing engines)
+        agents = []
+        for agent_id, agent_config in agent_configs:
+            for key, value in global_config.default_agent.items():
+                if key not in agent_config:
+                    agent_config[key] = value
+
+            agent = Agent(
+                agent_id=agent_id,
+                agent_config=agent_config,
+                vllm_engines=vllm_engines,       # shared
+                actor_model_group=actor_model,    # shared
+                critic_model_group=None,           # CAPO doesn't use critic
+                tokenizer=tokenizer,              # shared
+                generate_kwargs=generate_kwargs,
+                is_reasoning_model=agent_config.is_reasoning_model,
+                population_id=pop_id,
+                adapter_state=None,               # each agent starts with no adapter (uses base model)
+            )
+            agents.append(agent)
+
+        print(f"[Population {pop_id}] Created shared engines: "
+              f"1 DeepSpeed + 1 ref + 1 vLLM for {len(agents)} agents")
+        return agents
+
+    def _init_populations_shared(self):
+        """Initialize all agents using per-population shared engines."""
+        # Group agent configs by pretrain path
+        populations = {}  # {pretrain: [(agent_id, agent_config), ...]}
+        for agent_id, agent_config in self.agent_configs:
+            # Fill defaults first so pretrain is available
+            for key, value in self.args.default_agent.items():
+                if key not in agent_config:
+                    agent_config[key] = value
+            pretrain = agent_config.pretrain
+            if pretrain not in populations:
+                populations[pretrain] = []
+            populations[pretrain].append((agent_id, agent_config))
+
+        # Create shared engines per population
+        all_agents = []
+        for pop_idx, (pretrain, configs) in enumerate(populations.items()):
+            pop_id = f"pop_{pop_idx}"
+            agents = self._init_population(pop_id, pretrain, configs, self.args)
+            all_agents.extend(agents)
+
+        return all_agents
 
     def run(self):
         # update steps if load checkpoints
@@ -666,6 +819,9 @@ class MultiAgentController(BaseController):
         return np.mean(all_rewards)
     
     def step(self, rand_prompts, episode, steps, pbar):
+        if getattr(self.args, "shared_deepspeed_engines", False):
+            return self._step_shared_engines(rand_prompts, episode, steps, pbar)
+
         self.set_agent_vllm_engine("wake_up")
         # make shared samples refs
         shared_data_refs, sft_dataset, credit_status = self.generate_shared_samples(steps, rand_prompts=rand_prompts)
@@ -710,6 +866,150 @@ class MultiAgentController(BaseController):
             logs_dict.update(credit_status)
 
         return [logs_dict, perf_stats]
+
+    def _step_shared_engines(self, rand_prompts, episode, steps, pbar):
+        """Step function for shared DeepSpeed/vLLM engine mode.
+
+        Each population has 1 shared DeepSpeed engine + 1 shared vLLM engine.
+        Training is sequential within each population:
+          for agent in population:
+            load_adapter → generate → train → save_adapter → unload_adapter
+
+        Generation is also sequential per agent (shared vLLM can only hold
+        one agent's merged weights at a time).
+        """
+        populations = self._group_agents_by_population()
+        all_shared_data_refs = {}
+        sft_dataset = None
+
+        # Phase 1: Generate samples sequentially per agent
+        for pop_id, agents in populations.items():
+            shared_actor = agents[0].actor_model_group
+            shared_engines = agents[0].vllm_engines
+
+            for agent in agents:
+                # ① Load this agent's adapter into shared engine
+                if agent.adapter_state is not None:
+                    refs = shared_actor._actor_handlers[0].load_adapter.remote(
+                        agent.adapter_state)
+                    ray.get(refs)
+
+                # ② Wake shared vLLM engine
+                from marti.models.vllm.engine import batch_vllm_engine_call
+                batch_vllm_engine_call(shared_engines, "wake_up")
+
+                # ③ Broadcast merged weights to shared vLLM
+                refs = shared_actor._actor_handlers[0].broadcast_to_vllm.remote()
+                ray.get(refs)
+
+                # ④ Generate samples for this agent only
+                agent_data = self._generate_for_single_agent(
+                    agent, rand_prompts, steps)
+                all_shared_data_refs[agent.agent_id] = agent_data
+
+                # ⑤ Sleep shared vLLM engine
+                batch_vllm_engine_call(shared_engines, "sleep")
+
+                # ⑥ Unload adapter (reset to clean base)
+                refs = shared_actor._actor_handlers[0].unload_adapter.remote()
+                ray.get(refs)
+
+        # Phase 2: Compute CAPO advantages (needs all agents' samples)
+        # Rebuild shared_data_refs in the format expected by training
+        shared_data_refs = self._build_sharded_data_refs(all_shared_data_refs)
+
+        # Phase 3: Train sequentially per agent
+        logs_dict, perf_stats = {}, {}
+
+        for pop_id, agents in populations.items():
+            shared_actor = agents[0].actor_model_group
+
+            for agent in agents:
+                if not agent.agent_config.is_tuning:
+                    continue
+
+                # Load adapter
+                if agent.adapter_state is not None:
+                    refs = shared_actor._actor_handlers[0].load_adapter.remote(
+                        agent.adapter_state)
+                    ray.get(refs)
+
+                # Train
+                train_refs = shared_actor.async_fit_actor_model(
+                    steps, shared_data_refs[agent.agent_id], sft_dataset)
+                results = ray.get(train_refs)
+                results = [r for r in results if r["is_rank_0"]]
+
+                if results:
+                    result = results[0]
+                    cur_logs = result["status"]
+                    cur_perf = result["perf_stats"]
+                    agent_id = result["agent"]
+                    logs_dict.update({f"{agent_id}/{k}": v for k, v in cur_logs.items()})
+                    if cur_perf is not None:
+                        perf_stats.update({f"{agent_id}/{k}": v for k, v in cur_perf.items()})
+
+                # Save updated adapter
+                refs = shared_actor._actor_handlers[0].save_adapter.remote()
+                agent.adapter_state = ray.get(refs)
+
+                # Unload adapter
+                refs = shared_actor._actor_handlers[0].unload_adapter.remote()
+                ray.get(refs)
+
+        return [logs_dict, perf_stats]
+
+    def _group_agents_by_population(self):
+        """Group self.agent_list by population_id.
+
+        Returns: {pop_id: [Agent, Agent, ...]}
+        """
+        populations = {}
+        for agent in self.agent_list:
+            pop_id = agent.population_id or "default"
+            if pop_id not in populations:
+                populations[pop_id] = []
+            populations[pop_id].append(agent)
+        return populations
+
+    def _generate_for_single_agent(self, agent, rand_prompts, steps):
+        """Generate samples using only one agent's model (via shared vLLM engine).
+
+        The shared vLLM engine should already have this agent's merged weights
+        broadcast before this method is called.
+
+        Returns: processed sample data for this agent
+        """
+        # Build a temporary world with just this agent
+        single_metadata = [agent.get_metadata()]
+        temp_world = MultiAgentWorld(
+            strategy=self.strategy,
+            agents=single_metadata,
+            shared_tokenizer=self.shared_tokenizer
+        )
+
+        # Generate using the standard flow but with single agent
+        world_size = 1  # single rank for single agent generation
+        all_prompts = rand_prompts
+
+        # Use the temp world to generate samples
+        samples_ref = generate_samples_remote.remote(
+            temp_world, all_prompts, 0, world_size)
+        result = ray.get(samples_ref)
+        return result
+
+    def _build_sharded_data_refs(self, all_agent_data):
+        """Convert per-agent generation results into sharded data refs
+        compatible with async_fit_actor_model.
+        """
+        shared_data_refs = {}
+        for agent_id, data in all_agent_data.items():
+            if isinstance(data, dict) and "sample" in data:
+                # Put sample data into Ray object store
+                shared_data_refs[agent_id] = ray.put(data["sample"])
+            else:
+                shared_data_refs[agent_id] = ray.put(data)
+        return shared_data_refs
 
     def _build_populations_config(self):
         """

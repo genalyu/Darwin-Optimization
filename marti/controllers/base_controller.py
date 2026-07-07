@@ -30,15 +30,17 @@ from marti.worlds.base_world import BaseWorld
 class Agent:
     # One agent includes actor model (many workers), critic model, reference model, and vllm engines for PPO training
     # The agent can start training after making trajectory samples by itself or with other agents
-    def __init__(self, 
+    def __init__(self,
                 agent_id,
-                agent_config, 
+                agent_config,
                 vllm_engines: List,
                 actor_model_group: Optional[PPORayActorGroup] = None,
                 critic_model_group: Optional[PPORayActorGroup] = None,
                 tokenizer = None,
                 generate_kwargs = None,
-                is_reasoning_model = False):
+                is_reasoning_model = False,
+                population_id: str = None,
+                adapter_state = None):
         self.agent_id = agent_id
         self.agent_config = agent_config
         self.vllm_engines = vllm_engines
@@ -47,6 +49,8 @@ class Agent:
         self.tokenizer = tokenizer
         self.generate_kwargs = generate_kwargs
         self.is_reasoning_model = is_reasoning_model
+        self.population_id = population_id  # which population this agent belongs to
+        self.adapter_state = adapter_state  # LoRA adapter weights (CPU tensors, per-agent)
 
     def get_metadata(self):
         return {
@@ -58,6 +62,7 @@ class Agent:
             "generate_kwargs": self.generate_kwargs,
             "is_reasoning_model": self.is_reasoning_model,
             "enable_thinking": getattr(self.agent_config, "enable_thinking", self.is_reasoning_model),
+            "population_id": self.population_id,
         }
 
     def save_actor_and_critic_model(self, folder="step-final"):

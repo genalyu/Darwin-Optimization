@@ -106,6 +106,9 @@ default_agent:
   lora_alpha: 16
   target_modules: "all-linear"
   lora_dropout: 0.0
+  # Shared engines (per-population resource sharing)
+  shared_deepspeed_engines: false  # share 1 DeepSpeed engine per population (requires LoRA for efficiency)
+  shared_vllm_engines: false       # share 1 vLLM engine per population
   # PPO
   save_path: "./ckpt"
   num_episodes: 1
