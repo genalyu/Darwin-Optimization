@@ -193,7 +193,7 @@ evolution_interval: 5
 fitness_lookback_steps: 3
 selection_top_k: 2
 gaussian_noise_levels: [0.0, 0.01, 0.02]
-model_merge_method: "linear"
+model_merge_method: "slerp"
 model_merge_weights: "fitness_proportional"
 perturbation_layer_selection: "all"     # all / skip_infra / top_k_layers / deep_only
 perturbation_top_k: 10                  # number of layers for top_k_layers mode

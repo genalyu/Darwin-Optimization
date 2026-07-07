@@ -21,11 +21,11 @@ SAVE_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/save"
 CKPT_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/ckpt"
 LOG_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/run.log"
 
-PRETRAIN_POP_A="/mnt/user/model/qwen2.5-7b-instruct"
-PRETRAIN_POP_B="/mnt/user/model/llama-3-8b-instruct"
+PRETRAIN_POP_A="/root/autodl-tmp/models/qwen2.5_3b"
+PRETRAIN_POP_B="/root/autodl-tmp/models/llama3.2_3b"
 
-WANDB_MODE="offline"
-WANDB_KEY="input_your_wandb_key"
+WANDB_MODE="online"
+WANDB_KEY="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"
 WANDB_PATH="${ROOT_DIR}/saves/${EXPERIMENT}"
 PROMPT_MAX_LEN=8192
 GENERATE_MAX_LEN=4096
@@ -38,12 +38,30 @@ export CUDA_LAUNCH_BLOCKING=1
 export NCCL_DEBUG=WARN
 
 # GPUs visible to this experiment. Adjust if you want a subset of the machine.
-export CUDA_VISIBLE_DEVICES=0,1,2,3
+export CUDA_VISIBLE_DEVICES=0
+
+# Auto-detect number of visible GPUs and adjust resource params accordingly
+NUM_GPUS=$(python3 -c "print(len('${CUDA_VISIBLE_DEVICES}'.split(',')))")
+GPU_PER_NODE=${NUM_GPUS}
+
+if [ "$NUM_GPUS" -ge 2 ]; then
+    VLLM_NUM_ENGINES=$(( NUM_GPUS / 2 ))
+    VLLM_TP=$(( NUM_GPUS / VLLM_NUM_ENGINES ))
+    ZERO_STAGE=3
+    SYNC_BACKEND="nccl"
+else
+    VLLM_NUM_ENGINES=1
+    VLLM_TP=1
+    ZERO_STAGE=1
+    SYNC_BACKEND="gloo"
+fi
+
+echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_node=${GPU_PER_NODE}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
 
 ENV_JSON=$(cat <<EOF
 {
   "working_dir": "${ROOT_DIR}",
-  "excludes": [".git/", "datasets/", "saves/"],
+  "excludes": [".git/", "datasets/", "saves/", "*.whl"],
   "env_vars": {"no_proxy": "localhost,127.0.0.1"}
 }
 EOF
@@ -60,14 +78,14 @@ ray job submit --address="http://localhost:8265" \
     parallel_loading=True \
     default_agent.is_reasoning_model=False \
     default_agent.ref_num_nodes=1 \
-    default_agent.ref_num_gpus_per_node=4 \
+    default_agent.ref_num_gpus_per_node=${GPU_PER_NODE} \
     default_agent.critic_num_nodes=1 \
-    default_agent.critic_num_gpus_per_node=4 \
+    default_agent.critic_num_gpus_per_node=${GPU_PER_NODE} \
     default_agent.actor_num_nodes=1 \
-    default_agent.actor_num_gpus_per_node=4 \
-    default_agent.vllm_num_engines=2 \
-    default_agent.vllm_tensor_parallel_size=2 \
-    default_agent.vllm_sync_backend="nccl" \
+    default_agent.actor_num_gpus_per_node=${GPU_PER_NODE} \
+    default_agent.vllm_num_engines=${VLLM_NUM_ENGINES} \
+    default_agent.vllm_tensor_parallel_size=${VLLM_TP} \
+    default_agent.vllm_sync_backend="${SYNC_BACKEND}" \
     default_agent.colocate_all_models=True \
     default_agent.vllm_enable_sleep=True \
     default_agent.deepspeed_enable_sleep=True \
@@ -92,7 +110,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.eval_temperature=0.7 \
     default_agent.lambd=1.0 \
     default_agent.gamma=1.0 \
-    default_agent.zero_stage=3 \
+    default_agent.zero_stage=${ZERO_STAGE} \
     default_agent.bf16=True \
     default_agent.actor_learning_rate=1e-6 \
     default_agent.critic_learning_rate=9e-6 \
