@@ -36,6 +36,7 @@ GENERATE_MAX_LEN=4096
 export PYTORCH_NVML_BASED_CUDA_CHECK=1
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 export VLLM_ENABLE_V1_MULTIPROCESSING=1
+export VLLM_USE_V1=0
 export HYDRA_FULL_ERROR=1
 export CUDA_LAUNCH_BLOCKING=1
 export NCCL_DEBUG=WARN
@@ -48,15 +49,17 @@ NUM_GPUS=$(python3 -c "print(len('${CUDA_VISIBLE_DEVICES}'.split(',')))")
 GPU_PER_NODE=${NUM_GPUS}
 
 if [ "$NUM_GPUS" -ge 2 ]; then
-    VLLM_NUM_ENGINES=$(( NUM_GPUS / 2 ))
-    VLLM_TP=$(( NUM_GPUS / VLLM_NUM_ENGINES ))
+    VLLM_NUM_ENGINES=1
+    VLLM_TP=${NUM_GPUS}
     ZERO_STAGE=3
     SYNC_BACKEND="nccl"
+    VLLM_GPU_MEM=0.3
 else
     VLLM_NUM_ENGINES=1
     VLLM_TP=1
     ZERO_STAGE=1
     SYNC_BACKEND="gloo"
+    VLLM_GPU_MEM=0.3
 fi
 
 echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_node=${GPU_PER_NODE}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
@@ -92,7 +95,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.colocate_all_models=True \
     default_agent.vllm_enable_sleep=True \
     default_agent.deepspeed_enable_sleep=True \
-    default_agent.vllm_gpu_memory_utilization=0.6 \
+    default_agent.vllm_gpu_memory_utilization=${VLLM_GPU_MEM} \
     default_agent.pretrain="${PRETRAIN_POP_A}" \
     default_agent.save_path="${SAVE_PATH}" \
     default_agent.micro_train_batch_size=2 \
