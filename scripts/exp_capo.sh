@@ -16,17 +16,20 @@ TIME=$(date +%H%M%S)
 EXPERIMENT="${DATE}-${TIME}-CAPO"
 
 mkdir -p "${ROOT_DIR}/saves/${EXPERIMENT}"
+mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}"
+mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}/save"
+mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}/ckpt"
 PROMPT_DATA="json@${ROOT_DIR}/datasets/blended"
-SAVE_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/save"
-CKPT_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/ckpt"
-LOG_PATH="${ROOT_DIR}/saves/${EXPERIMENT}/run.log"
+SAVE_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/save"
+CKPT_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/ckpt"
+LOG_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/run.log"
 
 PRETRAIN_POP_A="/root/autodl-tmp/models/qwen2.5_3b"
 PRETRAIN_POP_B="/root/autodl-tmp/models/llama3.2_3b"
 
 WANDB_MODE="online"
 WANDB_KEY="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"
-WANDB_PATH="${ROOT_DIR}/saves/${EXPERIMENT}"
+WANDB_PATH="/root/autodl-tmp/saves/${EXPERIMENT}"
 PROMPT_MAX_LEN=8192
 GENERATE_MAX_LEN=4096
 
@@ -38,7 +41,7 @@ export CUDA_LAUNCH_BLOCKING=1
 export NCCL_DEBUG=WARN
 
 # GPUs visible to this experiment. Adjust if you want a subset of the machine.
-export CUDA_VISIBLE_DEVICES=0
+export CUDA_VISIBLE_DEVICES=0,1,2,3
 
 # Auto-detect number of visible GPUs and adjust resource params accordingly
 NUM_GPUS=$(python3 -c "print(len('${CUDA_VISIBLE_DEVICES}'.split(',')))")
