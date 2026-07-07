@@ -53,13 +53,13 @@ if [ "$NUM_GPUS" -ge 2 ]; then
     VLLM_TP=${NUM_GPUS}
     ZERO_STAGE=3
     SYNC_BACKEND="nccl"
-    VLLM_GPU_MEM=0.3
+    VLLM_GPU_MEM=0.4
 else
     VLLM_NUM_ENGINES=1
     VLLM_TP=1
     ZERO_STAGE=1
     SYNC_BACKEND="gloo"
-    VLLM_GPU_MEM=0.3
+    VLLM_GPU_MEM=0.4
 fi
 
 echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_node=${GPU_PER_NODE}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
@@ -68,7 +68,16 @@ ENV_JSON=$(cat <<EOF
 {
   "working_dir": "${ROOT_DIR}",
   "excludes": [".git/", "datasets/", "saves/", "*.whl"],
-  "env_vars": {"no_proxy": "localhost,127.0.0.1"}
+  "env_vars": {
+    "no_proxy": "localhost,127.0.0.1",
+    "VLLM_USE_V1": "0",
+    "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+    "VLLM_ENABLE_V1_MULTIPROCESSING": "1",
+    "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
+    "HYDRA_FULL_ERROR": "1",
+    "CUDA_LAUNCH_BLOCKING": "1",
+    "NCCL_DEBUG": "WARN"
+  }
 }
 EOF
 )
