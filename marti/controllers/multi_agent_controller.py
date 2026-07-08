@@ -2,7 +2,6 @@ import ray
 import torch
 import numpy as np
 from tqdm import tqdm
-from concurrent.futures import ThreadPoolExecutor
 from ray.util.placement_group import placement_group
 
 from marti.models.vllm.engine import create_vllm_engines
@@ -906,6 +905,7 @@ class MultiAgentController(BaseController):
         must be serial (load_adapter → train → save_adapter → unload_adapter).
         """
         shared_actor = agents[0].actor_model_group
+        world_size = shared_actor.world_size
         logs_dict, perf_stats = {}, {}
 
         for agent in agents:
@@ -918,10 +918,12 @@ class MultiAgentController(BaseController):
                     agent.adapter_state)
                 ray.get(refs)
 
-            # Train (single shared actor, pass ObjectRef directly)
+            # Train — use async_fit_actor_model to dispatch to ALL ranks
+            # (ZeRO-3 requires all ranks to participate in forward/backward)
             data_ref = shared_data_refs[agent.agent_id]
-            train_refs = [shared_actor._actor_handlers[0].fit.remote(
-                steps, data_ref, sft_dataset)]
+            # Replicate the same data ref for all ranks (they share the same data)
+            per_rank_refs = [data_ref] * world_size
+            train_refs = shared_actor.async_fit_actor_model(steps, per_rank_refs, sft_dataset)
             results = ray.get(train_refs)
             results = [r for r in results if r["is_rank_0"]]
 
@@ -929,7 +931,8 @@ class MultiAgentController(BaseController):
                 result = results[0]
                 cur_logs = result["status"]
                 cur_perf = result["perf_stats"]
-                agent_id = result["agent"]
+                # Override agent name: use actual agent_id instead of shared rolename
+                agent_id = agent.agent_id
                 logs_dict.update({f"{agent_id}/{k}": v for k, v in cur_logs.items()})
                 if cur_perf is not None:
                     perf_stats.update({f"{agent_id}/{k}": v for k, v in cur_perf.items()})
@@ -956,16 +959,13 @@ class MultiAgentController(BaseController):
         populations = self._group_agents_by_population()
         sft_dataset = None
 
-        # Phase 1: Generate samples — parallel across populations,
-        # sequential within each population (shared vLLM engine)
-        with ThreadPoolExecutor(max_workers=len(populations)) as pool:
-            gen_futures = {
-                pop_id: pool.submit(self._generate_population_sequential, pop_id, agents, rand_prompts, steps)
-                for pop_id, agents in populations.items()
-            }
-            all_agent_results = {}
-            for pop_id, fut in gen_futures.items():
-                all_agent_results.update(fut.result())
+        # Phase 1: Generate samples — sequential across populations
+        # (shared engines can't serve multiple populations concurrently)
+        all_agent_results = {}
+        for pop_id, agents in populations.items():
+            pop_results = self._generate_population_sequential(
+                pop_id, agents, rand_prompts, steps)
+            all_agent_results.update(pop_results)
 
         # Phase 2: Compute CAPO advantages (needs all agents' samples)
         # Restructure: {agent_id: {"sample": [batch1, batch2, ...]}} →
@@ -987,18 +987,13 @@ class MultiAgentController(BaseController):
         for i, agent_id in enumerate(agent_ids):
             per_agent_data[agent_id] = ray.put(shared_data[i])
 
-        # Phase 3: Train — parallel across populations,
-        # sequential within each population (shared DeepSpeed actor)
-        with ThreadPoolExecutor(max_workers=len(populations)) as pool:
-            train_futures = {
-                pop_id: pool.submit(self._train_population_sequential, pop_id, agents, per_agent_data, sft_dataset, steps)
-                for pop_id, agents in populations.items()
-            }
-            logs_dict, perf_stats = {}, {}
-            for pop_id, fut in train_futures.items():
-                pop_logs, pop_perf = fut.result()
-                logs_dict.update(pop_logs)
-                perf_stats.update(pop_perf)
+        # Phase 3: Train — sequential across populations and agents
+        logs_dict, perf_stats = {}, {}
+        for pop_id, agents in populations.items():
+            pop_logs, pop_perf = self._train_population_sequential(
+                pop_id, agents, per_agent_data, sft_dataset, steps)
+            logs_dict.update(pop_logs)
+            perf_stats.update(pop_perf)
 
         return [logs_dict, perf_stats]
 
