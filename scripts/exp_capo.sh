@@ -129,6 +129,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.gamma=1.0 \
     default_agent.zero_stage=${ZERO_STAGE} \
     default_agent.bf16=True \
+    default_agent.flash_attn=True \
     default_agent.actor_learning_rate=1e-6 \
     default_agent.critic_pretrain=null \
     default_agent.init_kl_coef=0.00 \

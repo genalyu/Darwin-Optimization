@@ -76,8 +76,12 @@ def _rationalize_config(cfg: DictConfig):
 def train(cfg: DictConfig):
     OmegaConf.set_struct(cfg, False)
 
+    # Preserve top-level overrides (from CLI / config YAML) that should not
+    # be clobbered by default_agent values.
+    _top_keys = set(k for k in cfg.keys() if k != "default_agent")
     for key, value in cfg.default_agent.items():
-        cfg[key] = value
+        if key not in _top_keys:
+            cfg[key] = value
 
     _rationalize_config(cfg)
     _validate_config(cfg)
