@@ -71,7 +71,12 @@ def split_experience_batch(experience: Experience) -> List[BufferItem]:
         vals = v
         if isinstance(vals, torch.Tensor):
             vals = torch.unbind(vals)
-        assert batch_size == len(vals)
+        elif isinstance(vals, (int, float, bool, str)):
+            # Scalar info values: replicate for all items
+            vals = [vals] * batch_size
+        if len(vals) != batch_size:
+            # Skip info entries that don't match batch size (e.g., list metadata)
+            continue
         for i, vv in enumerate(vals):
             if isinstance(vv, torch.Tensor):
                 if vv.numel() > 1:

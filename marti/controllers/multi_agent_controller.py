@@ -872,12 +872,9 @@ class MultiAgentController(BaseController):
         """Generate samples for all agents in one population sequentially.
 
         Within a population, agents share the same vLLM engine, so generation
-        must be serial (load_adapter → broadcast → generate → sleep → unload).
+        must be serial (load_adapter → broadcast → generate → unload).
         """
-        from marti.models.vllm.engine import batch_vllm_engine_call
-
         shared_actor = agents[0].actor_model_group
-        shared_engines = agents[0].vllm_engines
         results = {}
 
         for agent in agents:
@@ -887,22 +884,16 @@ class MultiAgentController(BaseController):
                     agent.adapter_state)
                 ray.get(refs)
 
-            # ② Wake shared vLLM engine
-            batch_vllm_engine_call(shared_engines, "wake_up")
-
-            # ③ Broadcast merged weights to shared vLLM
+            # ② Broadcast merged weights to shared vLLM
             refs = shared_actor._actor_handlers[0].broadcast_to_vllm.remote()
             ray.get(refs)
 
-            # ④ Generate samples for this agent only
+            # ③ Generate samples for this agent only
             agent_data = self._generate_for_single_agent(
                 agent, rand_prompts, steps)
             results[agent.agent_id] = agent_data
 
-            # ⑤ Sleep shared vLLM engine
-            batch_vllm_engine_call(shared_engines, "sleep")
-
-            # ⑥ Unload adapter (reset to clean base)
+            # ④ Unload adapter (reset to clean base)
             refs = shared_actor._actor_handlers[0].unload_adapter.remote()
             ray.get(refs)
 
@@ -927,9 +918,10 @@ class MultiAgentController(BaseController):
                     agent.adapter_state)
                 ray.get(refs)
 
-            # Train
-            train_refs = shared_actor.async_fit_actor_model(
-                steps, shared_data_refs[agent.agent_id], sft_dataset)
+            # Train (single shared actor, pass ObjectRef directly)
+            data_ref = shared_data_refs[agent.agent_id]
+            train_refs = [shared_actor._actor_handlers[0].fit.remote(
+                steps, data_ref, sft_dataset)]
             results = ray.get(train_refs)
             results = [r for r in results if r["is_rank_0"]]
 
@@ -971,18 +963,35 @@ class MultiAgentController(BaseController):
                 pop_id: pool.submit(self._generate_population_sequential, pop_id, agents, rand_prompts, steps)
                 for pop_id, agents in populations.items()
             }
-            all_shared_data_refs = {}
+            all_agent_results = {}
             for pop_id, fut in gen_futures.items():
-                all_shared_data_refs.update(fut.result())
+                all_agent_results.update(fut.result())
 
         # Phase 2: Compute CAPO advantages (needs all agents' samples)
-        shared_data_refs = self._build_sharded_data_refs(all_shared_data_refs)
+        # Restructure: {agent_id: {"sample": [batch1, batch2, ...]}} →
+        #              [[agent_0_batches], [agent_1_batches], ...]
+        agent_ids = list(all_agent_results.keys())
+        shared_data = []
+        for agent_id in agent_ids:
+            result = all_agent_results[agent_id]
+            if isinstance(result, dict) and "sample" in result:
+                shared_data.append(result["sample"])
+            else:
+                shared_data.append(result)
+
+        if self.args.advantage_estimator == "CAPO":
+            self._compute_CAPO_advantages(shared_data)
+
+        # Restructure back to per-agent data
+        per_agent_data = {}
+        for i, agent_id in enumerate(agent_ids):
+            per_agent_data[agent_id] = ray.put(shared_data[i])
 
         # Phase 3: Train — parallel across populations,
         # sequential within each population (shared DeepSpeed actor)
         with ThreadPoolExecutor(max_workers=len(populations)) as pool:
             train_futures = {
-                pop_id: pool.submit(self._train_population_sequential, pop_id, agents, shared_data_refs, sft_dataset, steps)
+                pop_id: pool.submit(self._train_population_sequential, pop_id, agents, per_agent_data, sft_dataset, steps)
                 for pop_id, agents in populations.items()
             }
             logs_dict, perf_stats = {}, {}
@@ -1030,6 +1039,16 @@ class MultiAgentController(BaseController):
         samples_ref = generate_samples_remote.remote(
             temp_world, all_prompts, 0, world_size)
         result = ray.get(samples_ref)
+
+        # Multi-agent parallel workflow returns:
+        #   {"sample": [[batch1, batch2, ...]]}   (one list per agent)
+        # Since we only have 1 agent (single_metadata), extract agent 0's batch list.
+        if isinstance(result, dict) and "sample" in result:
+            samples_data = result["sample"]
+            if isinstance(samples_data, list) and len(samples_data) > 0:
+                if isinstance(samples_data[0], list):
+                    # Extract agent 0's batch list: [[batch1, batch2, ...]] → [batch1, batch2, ...]
+                    result["sample"] = samples_data[0]
         return result
 
     def _build_sharded_data_refs(self, all_agent_data):

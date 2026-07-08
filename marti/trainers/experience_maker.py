@@ -173,16 +173,16 @@ class ExperienceMaker(ABC):
                 num_actions = experience.info["num_actions"]
 
                 # Build reward tensor with hierarchical advantage at last action position
-                if isinstance(num_actions, torch.Tensor):
-                    # packing mode: list of per-sample num_actions
+                if isinstance(num_actions, list):
+                    # packing mode: list of per-sample num_actions, reward is list of tensors
                     hier_reward = []
                     for i, r in enumerate(hier_adv):
-                        na = num_actions[i] if isinstance(num_actions, list) else num_actions[i].item()
+                        na = num_actions[i]
                         r_tensor = torch.zeros(na, device=r.device)
                         r_tensor[-1] = r
                         hier_reward.append(r_tensor)
                 else:
-                    # non-packing mode: (B, A) tensor
+                    # non-packing mode: num_actions is int, reward is (B, A) tensor
                     hier_reward = torch.zeros_like(reward)
                     hier_reward[:, num_actions - 1] = hier_adv
 
