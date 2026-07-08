@@ -270,6 +270,11 @@ class ActorPPOTrainer(PPOTrainer):
         vllm_name = vllm_name.replace('.base_layer.', '.')
         return vllm_name
 
+    def _is_lora_model(self):
+        """Check if the underlying model uses LoRA."""
+        model = self.actor.model.module
+        return hasattr(model, 'peft_config')
+
     def _broadcast_to_vllm(self):
         if self.args.vllm_enable_sleep:
             from marti.models.vllm.engine import batch_vllm_engine_call
@@ -389,6 +394,10 @@ class ActorPPOTrainer(PPOTrainer):
 
 @ray.remote(num_gpus=1)
 class ActorModelRayActor(BasePPORole):
+    @property
+    def args(self):
+        return self.strategy.args
+
     def init_model_from_pretrained(self, 
         strategy: DeepspeedStrategy,
         pretrain, 
@@ -688,7 +697,10 @@ class ActorModelRayActor(BasePPORole):
         Used by the controller for shared engine setups where weight sync
         needs to be triggered between agent generations.
         """
-        self._broadcast_to_vllm()
+        if hasattr(self, 'trainer') and self.trainer is not None:
+            self.trainer._broadcast_to_vllm()
+        else:
+            self._broadcast_to_vllm()
 
     def sft_on_trajectories(self, trajectories, epochs=1, lr=1e-5):
         """

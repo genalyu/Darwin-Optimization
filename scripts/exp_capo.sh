@@ -42,7 +42,7 @@ export VLLM_USE_V1=0
 export NCCL_DEBUG=WARN
 
 # GPUs visible to this experiment. Adjust if you want a subset of the machine.
-export CUDA_VISIBLE_DEVICES=0,1,2,3
+export CUDA_VISIBLE_DEVICES=0,1
 
 # Auto-detect number of visible GPUs and adjust resource params accordingly
 NUM_GPUS=$(python3 -c "print(len('${CUDA_VISIBLE_DEVICES}'.split(',')))")
@@ -59,7 +59,7 @@ else
     VLLM_NUM_ENGINES=1
     VLLM_TP=1
     ZERO_STAGE=1
-    SYNC_BACKEND="gloo"
+    SYNC_BACKEND="nccl"
     VLLM_GPU_MEM=0.4
 fi
 
