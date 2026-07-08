@@ -37,8 +37,8 @@ export PYTORCH_NVML_BASED_CUDA_CHECK=1
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 export VLLM_ENABLE_V1_MULTIPROCESSING=1
 export VLLM_USE_V1=0
-export HYDRA_FULL_ERROR=1
-export CUDA_LAUNCH_BLOCKING=1
+# export HYDRA_FULL_ERROR=1
+# export CUDA_LAUNCH_BLOCKING=1
 export NCCL_DEBUG=WARN
 
 # GPUs visible to this experiment. Adjust if you want a subset of the machine.
@@ -139,7 +139,6 @@ ray job submit --address="http://localhost:8265" \
     default_agent.adam_offload=True \
     default_agent.gradient_checkpointing=True \
     default_agent.ckpt_path="${CKPT_PATH}" \
-    default_agent.lora_rank=32 \
     packing_samples=True \
     mask_truncated_completions=True \
     shared_agents=False \
