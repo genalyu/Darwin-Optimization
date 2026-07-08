@@ -371,8 +371,14 @@ class PPOTrainer(ABC):
                 status[k] = (
                     (v * experience.info["response_length"]).sum() / experience.info["response_length"].sum()
                 ).item()
+            elif isinstance(v, torch.Tensor):
+                if v.is_floating_point() or v.is_complex():
+                    status[k] = v.mean().item()
+                else:
+                    status[k] = v.float().mean().item()
             else:
-                status[k] = v.mean().item()
+                # non-tensor (int/float/list): just store as scalar
+                status[k] = float(v) if isinstance(v, (int, float)) else v
         return status
 
     def training_step_critic(self, experience: Experience) -> Dict[str, float]:

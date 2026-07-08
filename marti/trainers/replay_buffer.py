@@ -122,7 +122,13 @@ def make_experience_batch(items: List[BufferItem], packing_samples=False) -> Exp
 
     kwargs["info"] = {}
     for key in items[0].info.keys():
-        vals = torch.tensor([item.info[key] for item in items])
+        vals = [item.info[key] for item in items]
+        # Try to convert to tensor, but keep as list if conversion fails
+        try:
+            vals = torch.tensor(vals)
+        except (ValueError, TypeError):
+            # Keep as list for non-convertible values (e.g., list of lists)
+            pass
         kwargs["info"][key] = vals
     return Experience(**kwargs)
 
