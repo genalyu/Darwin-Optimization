@@ -74,7 +74,6 @@ ENV_JSON=$(cat <<EOF
     "VLLM_USE_V1": "0",
     "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
     "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
-    "CUDA_LAUNCH_BLOCKING": "0",
     "NCCL_DEBUG": "WARN"
   }
 }
