@@ -6,6 +6,8 @@ workflow_version: "old" # old (custom) or new (unified graph)
 
 # shared parameters among agents
 shared_agents: false
+shared_deepspeed_engines: false  # share 1 DeepSpeed engine per population (best with LoRA)
+shared_vllm_engines: false       # share 1 vLLM engine per population
 
 ### Credit Assisgnment
 # Trainable Credit Model
@@ -106,9 +108,6 @@ default_agent:
   lora_alpha: 16
   target_modules: "all-linear"
   lora_dropout: 0.0
-  # Shared engines (per-population resource sharing)
-  shared_deepspeed_engines: false  # share 1 DeepSpeed engine per population (requires LoRA for efficiency)
-  shared_vllm_engines: false       # share 1 vLLM engine per population
   # PPO
   save_path: "./ckpt"
   num_episodes: 1
