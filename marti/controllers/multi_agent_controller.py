@@ -867,95 +867,133 @@ class MultiAgentController(BaseController):
 
         return [logs_dict, perf_stats]
 
+    def _generate_population_sequential(self, pop_id, agents, rand_prompts, steps):
+        """Generate samples for all agents in one population sequentially.
+
+        Within a population, agents share the same vLLM engine, so generation
+        must be serial (load_adapter → broadcast → generate → sleep → unload).
+        """
+        from marti.models.vllm.engine import batch_vllm_engine_call
+
+        shared_actor = agents[0].actor_model_group
+        shared_engines = agents[0].vllm_engines
+        results = {}
+
+        for agent in agents:
+            # ① Load this agent's adapter into shared engine
+            if agent.adapter_state is not None:
+                refs = shared_actor._actor_handlers[0].load_adapter.remote(
+                    agent.adapter_state)
+                ray.get(refs)
+
+            # ② Wake shared vLLM engine
+            batch_vllm_engine_call(shared_engines, "wake_up")
+
+            # ③ Broadcast merged weights to shared vLLM
+            refs = shared_actor._actor_handlers[0].broadcast_to_vllm.remote()
+            ray.get(refs)
+
+            # ④ Generate samples for this agent only
+            agent_data = self._generate_for_single_agent(
+                agent, rand_prompts, steps)
+            results[agent.agent_id] = agent_data
+
+            # ⑤ Sleep shared vLLM engine
+            batch_vllm_engine_call(shared_engines, "sleep")
+
+            # ⑥ Unload adapter (reset to clean base)
+            refs = shared_actor._actor_handlers[0].unload_adapter.remote()
+            ray.get(refs)
+
+        return results
+
+    def _train_population_sequential(self, pop_id, agents, shared_data_refs, sft_dataset, steps):
+        """Train all agents in one population sequentially.
+
+        Within a population, agents share the same DeepSpeed actor, so training
+        must be serial (load_adapter → train → save_adapter → unload_adapter).
+        """
+        shared_actor = agents[0].actor_model_group
+        logs_dict, perf_stats = {}, {}
+
+        for agent in agents:
+            if not agent.agent_config.is_tuning:
+                continue
+
+            # Load adapter
+            if agent.adapter_state is not None:
+                refs = shared_actor._actor_handlers[0].load_adapter.remote(
+                    agent.adapter_state)
+                ray.get(refs)
+
+            # Train
+            train_refs = shared_actor.async_fit_actor_model(
+                steps, shared_data_refs[agent.agent_id], sft_dataset)
+            results = ray.get(train_refs)
+            results = [r for r in results if r["is_rank_0"]]
+
+            if results:
+                result = results[0]
+                cur_logs = result["status"]
+                cur_perf = result["perf_stats"]
+                agent_id = result["agent"]
+                logs_dict.update({f"{agent_id}/{k}": v for k, v in cur_logs.items()})
+                if cur_perf is not None:
+                    perf_stats.update({f"{agent_id}/{k}": v for k, v in cur_perf.items()})
+
+            # Save updated adapter
+            refs = shared_actor._actor_handlers[0].save_adapter.remote()
+            agent.adapter_state = ray.get(refs)
+
+            # Unload adapter
+            refs = shared_actor._actor_handlers[0].unload_adapter.remote()
+            ray.get(refs)
+
+        return logs_dict, perf_stats
+
     def _step_shared_engines(self, rand_prompts, episode, steps, pbar):
         """Step function for shared DeepSpeed/vLLM engine mode.
 
         Each population has 1 shared DeepSpeed engine + 1 shared vLLM engine.
-        Training is sequential within each population:
-          for agent in population:
-            load_adapter → generate → train → save_adapter → unload_adapter
-
-        Generation is also sequential per agent (shared vLLM can only hold
+        Within a population, agents are sequential (shared engine can only hold
         one agent's merged weights at a time).
+        Across populations, generation and training run in parallel since they
+        use independent engines.
         """
         populations = self._group_agents_by_population()
-        all_shared_data_refs = {}
         sft_dataset = None
 
-        # Phase 1: Generate samples sequentially per agent
+        # Phase 1: Generate samples — parallel across populations,
+        # sequential within each population (shared vLLM engine)
+        gen_futures = []
+        pop_ids = []
         for pop_id, agents in populations.items():
-            shared_actor = agents[0].actor_model_group
-            shared_engines = agents[0].vllm_engines
+            fut = ray.remote(self._generate_population_sequential).remote(
+                self, pop_id, agents, rand_prompts, steps)
+            gen_futures.append(fut)
+            pop_ids.append(pop_id)
 
-            for agent in agents:
-                # ① Load this agent's adapter into shared engine
-                if agent.adapter_state is not None:
-                    refs = shared_actor._actor_handlers[0].load_adapter.remote(
-                        agent.adapter_state)
-                    ray.get(refs)
-
-                # ② Wake shared vLLM engine
-                from marti.models.vllm.engine import batch_vllm_engine_call
-                batch_vllm_engine_call(shared_engines, "wake_up")
-
-                # ③ Broadcast merged weights to shared vLLM
-                refs = shared_actor._actor_handlers[0].broadcast_to_vllm.remote()
-                ray.get(refs)
-
-                # ④ Generate samples for this agent only
-                agent_data = self._generate_for_single_agent(
-                    agent, rand_prompts, steps)
-                all_shared_data_refs[agent.agent_id] = agent_data
-
-                # ⑤ Sleep shared vLLM engine
-                batch_vllm_engine_call(shared_engines, "sleep")
-
-                # ⑥ Unload adapter (reset to clean base)
-                refs = shared_actor._actor_handlers[0].unload_adapter.remote()
-                ray.get(refs)
+        gen_results = ray.get(gen_futures)
+        all_shared_data_refs = {}
+        for result in gen_results:
+            all_shared_data_refs.update(result)
 
         # Phase 2: Compute CAPO advantages (needs all agents' samples)
-        # Rebuild shared_data_refs in the format expected by training
         shared_data_refs = self._build_sharded_data_refs(all_shared_data_refs)
 
-        # Phase 3: Train sequentially per agent
-        logs_dict, perf_stats = {}, {}
-
+        # Phase 3: Train — parallel across populations,
+        # sequential within each population (shared DeepSpeed actor)
+        train_futures = []
         for pop_id, agents in populations.items():
-            shared_actor = agents[0].actor_model_group
+            fut = ray.remote(self._train_population_sequential).remote(
+                self, pop_id, agents, shared_data_refs, sft_dataset, steps)
+            train_futures.append(fut)
 
-            for agent in agents:
-                if not agent.agent_config.is_tuning:
-                    continue
-
-                # Load adapter
-                if agent.adapter_state is not None:
-                    refs = shared_actor._actor_handlers[0].load_adapter.remote(
-                        agent.adapter_state)
-                    ray.get(refs)
-
-                # Train
-                train_refs = shared_actor.async_fit_actor_model(
-                    steps, shared_data_refs[agent.agent_id], sft_dataset)
-                results = ray.get(train_refs)
-                results = [r for r in results if r["is_rank_0"]]
-
-                if results:
-                    result = results[0]
-                    cur_logs = result["status"]
-                    cur_perf = result["perf_stats"]
-                    agent_id = result["agent"]
-                    logs_dict.update({f"{agent_id}/{k}": v for k, v in cur_logs.items()})
-                    if cur_perf is not None:
-                        perf_stats.update({f"{agent_id}/{k}": v for k, v in cur_perf.items()})
-
-                # Save updated adapter
-                refs = shared_actor._actor_handlers[0].save_adapter.remote()
-                agent.adapter_state = ray.get(refs)
-
-                # Unload adapter
-                refs = shared_actor._actor_handlers[0].unload_adapter.remote()
-                ray.get(refs)
+        train_results = ray.get(train_futures)
+        logs_dict, perf_stats = {}, {}
+        for pop_logs, pop_perf in train_results:
+            logs_dict.update(pop_logs)
+            perf_stats.update(pop_perf)
 
         return [logs_dict, perf_stats]
 

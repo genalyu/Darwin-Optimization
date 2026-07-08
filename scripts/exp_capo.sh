@@ -35,7 +35,7 @@ GENERATE_MAX_LEN=2048
 
 export PYTORCH_NVML_BASED_CUDA_CHECK=1
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
-export VLLM_ENABLE_V1_MULTIPROCESSING=1
+# export VLLM_ENABLE_V1_MULTIPROCESSING=1
 export VLLM_USE_V1=0
 # export HYDRA_FULL_ERROR=1
 # export CUDA_LAUNCH_BLOCKING=1
@@ -46,20 +46,21 @@ export CUDA_VISIBLE_DEVICES=0,1,2,3
 
 # Auto-detect number of visible GPUs and adjust resource params accordingly
 NUM_GPUS=$(python3 -c "print(len('${CUDA_VISIBLE_DEVICES}'.split(',')))")
-GPU_PER_NODE=${NUM_GPUS}
+NUM_POPULATIONS=2  # 2 populations in this experiment
+GPU_PER_NODE=$((NUM_GPUS / NUM_POPULATIONS))  # GPUs per population
 
 if [ "$NUM_GPUS" -ge 2 ]; then
     VLLM_NUM_ENGINES=1
-    VLLM_TP=${NUM_GPUS}
+    VLLM_TP=${GPU_PER_NODE}
     ZERO_STAGE=3
     SYNC_BACKEND="nccl"
-    VLLM_GPU_MEM=0.12
+    VLLM_GPU_MEM=0.4
 else
     VLLM_NUM_ENGINES=1
     VLLM_TP=1
     ZERO_STAGE=1
     SYNC_BACKEND="gloo"
-    VLLM_GPU_MEM=0.12
+    VLLM_GPU_MEM=0.4
 fi
 
 echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_node=${GPU_PER_NODE}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
@@ -72,10 +73,8 @@ ENV_JSON=$(cat <<EOF
     "no_proxy": "localhost,127.0.0.1",
     "VLLM_USE_V1": "0",
     "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
-    "VLLM_ENABLE_V1_MULTIPROCESSING": "1",
     "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
-    "HYDRA_FULL_ERROR": "1",
-    "CUDA_LAUNCH_BLOCKING": "1",
+    "CUDA_LAUNCH_BLOCKING": "0",
     "NCCL_DEBUG": "WARN"
   }
 }
