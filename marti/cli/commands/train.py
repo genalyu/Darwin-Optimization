@@ -15,7 +15,7 @@ def _validate_config(cfg: DictConfig):
         actor_world_size & (actor_world_size - 1)
     ) == 0, f"actor_world_size must be power of 2, got {actor_world_size}"
 
-    if cfg.critic_pretrain:
+    if cfg.critic_pretrain and cfg.critic_pretrain != "null" and cfg.advantage_estimator == "gae":
         critic_world_size = cfg.critic_num_nodes * cfg.critic_num_gpus_per_node
         assert (
             critic_world_size & (critic_world_size - 1)
