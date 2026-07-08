@@ -2,6 +2,7 @@ import ray
 import torch
 import numpy as np
 from tqdm import tqdm
+from concurrent.futures import ThreadPoolExecutor
 from ray.util.placement_group import placement_group
 
 from marti.models.vllm.engine import create_vllm_engines
@@ -965,35 +966,30 @@ class MultiAgentController(BaseController):
 
         # Phase 1: Generate samples — parallel across populations,
         # sequential within each population (shared vLLM engine)
-        gen_futures = []
-        pop_ids = []
-        for pop_id, agents in populations.items():
-            fut = ray.remote(self._generate_population_sequential).remote(
-                self, pop_id, agents, rand_prompts, steps)
-            gen_futures.append(fut)
-            pop_ids.append(pop_id)
-
-        gen_results = ray.get(gen_futures)
-        all_shared_data_refs = {}
-        for result in gen_results:
-            all_shared_data_refs.update(result)
+        with ThreadPoolExecutor(max_workers=len(populations)) as pool:
+            gen_futures = {
+                pop_id: pool.submit(self._generate_population_sequential, pop_id, agents, rand_prompts, steps)
+                for pop_id, agents in populations.items()
+            }
+            all_shared_data_refs = {}
+            for pop_id, fut in gen_futures.items():
+                all_shared_data_refs.update(fut.result())
 
         # Phase 2: Compute CAPO advantages (needs all agents' samples)
         shared_data_refs = self._build_sharded_data_refs(all_shared_data_refs)
 
         # Phase 3: Train — parallel across populations,
         # sequential within each population (shared DeepSpeed actor)
-        train_futures = []
-        for pop_id, agents in populations.items():
-            fut = ray.remote(self._train_population_sequential).remote(
-                self, pop_id, agents, shared_data_refs, sft_dataset, steps)
-            train_futures.append(fut)
-
-        train_results = ray.get(train_futures)
-        logs_dict, perf_stats = {}, {}
-        for pop_logs, pop_perf in train_results:
-            logs_dict.update(pop_logs)
-            perf_stats.update(pop_perf)
+        with ThreadPoolExecutor(max_workers=len(populations)) as pool:
+            train_futures = {
+                pop_id: pool.submit(self._train_population_sequential, pop_id, agents, shared_data_refs, sft_dataset, steps)
+                for pop_id, agents in populations.items()
+            }
+            logs_dict, perf_stats = {}, {}
+            for pop_id, fut in train_futures.items():
+                pop_logs, pop_perf = fut.result()
+                logs_dict.update(pop_logs)
+                perf_stats.update(pop_perf)
 
         return [logs_dict, perf_stats]
 

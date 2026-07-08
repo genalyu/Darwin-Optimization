@@ -47,11 +47,11 @@ export CUDA_VISIBLE_DEVICES=0,1,2,3
 # Auto-detect number of visible GPUs and adjust resource params accordingly
 NUM_GPUS=$(python3 -c "print(len('${CUDA_VISIBLE_DEVICES}'.split(',')))")
 NUM_POPULATIONS=2  # 2 populations in this experiment
-GPU_PER_NODE=$((NUM_GPUS / NUM_POPULATIONS))  # GPUs per population
+GPU_PER_POPULATION=$((NUM_GPUS / NUM_POPULATIONS))  # GPUs per population
 
-if [ "$NUM_GPUS" -ge 2 ]; then
+if [ "$GPU_PER_POPULATION" -ge 2 ]; then
     VLLM_NUM_ENGINES=1
-    VLLM_TP=${GPU_PER_NODE}
+    VLLM_TP=${GPU_PER_POPULATION}
     ZERO_STAGE=3
     SYNC_BACKEND="nccl"
     VLLM_GPU_MEM=0.4
@@ -63,7 +63,7 @@ else
     VLLM_GPU_MEM=0.4
 fi
 
-echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_node=${GPU_PER_NODE}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
+echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_population=${GPU_PER_POPULATION}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
 
 ENV_JSON=$(cat <<EOF
 {
@@ -91,9 +91,9 @@ ray job submit --address="http://localhost:8265" \
     parallel_loading=True \
     default_agent.is_reasoning_model=False \
     default_agent.ref_num_nodes=1 \
-    default_agent.ref_num_gpus_per_node=${GPU_PER_NODE} \
+    default_agent.ref_num_gpus_per_node=${GPU_PER_POPULATION} \
     default_agent.actor_num_nodes=1 \
-    default_agent.actor_num_gpus_per_node=${GPU_PER_NODE} \
+    default_agent.actor_num_gpus_per_node=${GPU_PER_POPULATION} \
     default_agent.vllm_num_engines=${VLLM_NUM_ENGINES} \
     default_agent.vllm_tensor_parallel_size=${VLLM_TP} \
     default_agent.vllm_sync_backend="${SYNC_BACKEND}" \
