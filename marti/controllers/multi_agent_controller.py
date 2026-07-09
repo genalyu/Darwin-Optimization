@@ -960,13 +960,19 @@ class MultiAgentController(BaseController):
         populations = self._group_agents_by_population()
         sft_dataset = None
 
-        # Phase 1: Generate samples — sequential across populations
-        # (shared engines can't serve multiple populations concurrently)
-        all_agent_results = {}
-        for pop_id, agents in populations.items():
-            pop_results = self._generate_population_sequential(
-                pop_id, agents, rand_prompts, steps)
-            all_agent_results.update(pop_results)
+        # Phase 1: Generate samples — parallel across populations,
+        # sequential within each population (shared vLLM engine).
+        # Each population uses independent engines, so no contention.
+        with ThreadPoolExecutor(max_workers=len(populations)) as pool:
+            gen_futures = {
+                pop_id: pool.submit(
+                    self._generate_population_sequential,
+                    pop_id, agents, rand_prompts, steps)
+                for pop_id, agents in populations.items()
+            }
+            all_agent_results = {}
+            for pop_id, fut in gen_futures.items():
+                all_agent_results.update(fut.result())
 
         # Phase 2: Compute CAPO advantages (needs all agents' samples)
         # Restructure: {agent_id: {"sample": [batch1, batch2, ...]}} →
