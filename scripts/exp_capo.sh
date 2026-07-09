@@ -8,14 +8,29 @@ set -x
 
 EXTRA_OVERRIDES="$@"
 
-ray start --head --port=6379 --dashboard-host=0.0.0.0 --dashboard-port=8265 --include-dashboard=true
+# Clean up old Ray working_dir packages to free disk space
+if [ -d "/tmp/ray/session_latest/runtime_resources" ]; then
+    echo "Cleaning old working_dir packages..."
+    find /tmp/ray/session_latest/runtime_resources -name "*.tar.gz" -mtime +1 -delete 2>/dev/null || true
+fi
+
+# Start Ray with large object store to avoid spilling to disk.
+# Object store uses mmap (sparse allocation), so virtual size != actual disk usage.
+# Only the data actually written consumes physical memory/disk.
+RAY_OBJECT_STORE_MEMORY=$((80 * 1024 * 1024 * 1024)) 
+ray start --head \
+    --port=6379 \
+    --dashboard-host=0.0.0.0 \
+    --dashboard-port=8265 \
+    --include-dashboard=true \
+    --object-store-memory=${RAY_OBJECT_STORE_MEMORY}
 
 ROOT_DIR=$(pwd)
 DATE=$(date +%m%d)
 TIME=$(date +%H%M%S)
 EXPERIMENT="${DATE}-${TIME}-CAPO"
 
-mkdir -p "${ROOT_DIR}/saves/${EXPERIMENT}"
+# mkdir -p "${ROOT_DIR}/saves/${EXPERIMENT}"
 mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}"
 mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}/save"
 mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}/ckpt"
@@ -68,7 +83,7 @@ echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_population=${GPU_PER_POPULATION},
 ENV_JSON=$(cat <<EOF
 {
   "working_dir": "${ROOT_DIR}",
-  "excludes": [".git/", "datasets/", "saves/", "*.whl"],
+  "excludes": [".git/", "datasets/", "saves/", "*.whl", "logs/", "wandb/", "checkpoints/", "*.pt", "*.bin", "*.safetensors", "__pycache__/"],
   "env_vars": {
     "no_proxy": "localhost,127.0.0.1",
     "VLLM_USE_V1": "0",
@@ -113,7 +128,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.save_steps=50 \
     default_agent.eval_steps=10 \
     default_agent.logging_steps=1 \
-    default_agent.max_samples=20000 \
+    default_agent.max_samples=30000 \
     default_agent.micro_rollout_batch_size=2 \
     default_agent.rollout_batch_size=64 \
     default_agent.training_mode="rl" \

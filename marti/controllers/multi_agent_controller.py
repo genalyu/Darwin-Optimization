@@ -2,6 +2,7 @@ import ray
 import torch
 import numpy as np
 from tqdm import tqdm
+from concurrent.futures import ThreadPoolExecutor
 from ray.util.placement_group import placement_group
 
 from marti.models.vllm.engine import create_vllm_engines
@@ -987,13 +988,23 @@ class MultiAgentController(BaseController):
         for i, agent_id in enumerate(agent_ids):
             per_agent_data[agent_id] = ray.put(shared_data[i])
 
-        # Phase 3: Train — sequential across populations and agents
-        logs_dict, perf_stats = {}, {}
-        for pop_id, agents in populations.items():
-            pop_logs, pop_perf = self._train_population_sequential(
-                pop_id, agents, per_agent_data, sft_dataset, steps)
-            logs_dict.update(pop_logs)
-            perf_stats.update(pop_perf)
+        # Phase 3: Train — parallel across populations,
+        # sequential within each population (shared DeepSpeed actor)
+        with ThreadPoolExecutor(max_workers=len(populations)) as pool:
+            train_futures = {
+                pop_id: pool.submit(self._train_population_sequential, pop_id, agents, per_agent_data, sft_dataset, steps)
+                for pop_id, agents in populations.items()
+            }
+            logs_dict, perf_stats = {}, {}
+            for pop_id, fut in train_futures.items():
+                pop_logs, pop_perf = fut.result()
+                logs_dict.update(pop_logs)
+                perf_stats.update(pop_perf)
+
+        # Release ObjectRefs so Ray GC can reclaim object store memory
+        del per_agent_data
+        del all_agent_results
+        del shared_data
 
         return [logs_dict, perf_stats]
 
