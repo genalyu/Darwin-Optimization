@@ -67,7 +67,9 @@ class Agent:
 
     def save_actor_and_critic_model(self, folder="step-final"):
         if self.agent_config.is_tuning:
-            save_path = os.path.join(self.agent_config.save_path, "checkpoint", folder, self.agent_id)
+            # Use ckpt_path for checkpoint storage
+            ckpt_base = getattr(self.agent_config, 'ckpt_path', self.agent_config.save_path)
+            save_path = os.path.join(ckpt_base, folder, self.agent_id)
             ray.get(self.actor_model_group.async_save_model(save_path))
             if self.agent_config.critic_pretrain and self.agent_config.save_value_network:
                 ray.get(self.critic_model_group.async_save_model(save_path))

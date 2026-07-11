@@ -878,22 +878,25 @@ class MultiAgentController(BaseController):
         results = {}
 
         for agent in agents:
-            # ① Load this agent's adapter into shared engine
+            # Batch: load_adapter + broadcast (reduce GIL contention)
+            pending_refs = []
+            
             if agent.adapter_state is not None:
-                refs = shared_actor._actor_handlers[0].load_adapter.remote(
-                    agent.adapter_state)
-                ray.get(refs)
+                pending_refs.append(
+                    shared_actor._actor_handlers[0].load_adapter.remote(agent.adapter_state)
+                )
+            pending_refs.append(
+                shared_actor._actor_handlers[0].broadcast_to_vllm.remote()
+            )
+            # Wait for both operations
+            ray.get(pending_refs)
 
-            # ② Broadcast merged weights to shared vLLM
-            refs = shared_actor._actor_handlers[0].broadcast_to_vllm.remote()
-            ray.get(refs)
-
-            # ③ Generate samples for this agent only
+            # Generate samples for this agent only
             agent_data = self._generate_for_single_agent(
                 agent, rand_prompts, steps)
             results[agent.agent_id] = agent_data
 
-            # ④ Unload adapter (reset to clean base)
+            # Unload adapter (reset to clean base)
             refs = shared_actor._actor_handlers[0].unload_adapter.remote()
             ray.get(refs)
 
@@ -1014,6 +1017,39 @@ class MultiAgentController(BaseController):
 
         return [logs_dict, perf_stats]
 
+    def _rotate_checkpoints(self, save_path, max_num):
+        """Keep only the latest max_num checkpoint folders, delete older ones."""
+        import os
+        import shutil
+        
+        ckpt_base = os.path.join(save_path, "checkpoint")
+        if not os.path.exists(ckpt_base):
+            return
+        
+        # Get all step-* directories with modification time
+        step_dirs = []
+        for d in os.listdir(ckpt_base):
+            if d.startswith("step-"):
+                full_path = os.path.join(ckpt_base, d)
+                if os.path.isdir(full_path):
+                    step_dirs.append((full_path, os.path.getmtime(full_path)))
+        
+        if len(step_dirs) <= max_num:
+            return
+        
+        # Sort by modification time (oldest first)
+        step_dirs.sort(key=lambda x: x[1])
+        
+        # Delete oldest checkpoints
+        to_delete = len(step_dirs) - max_num
+        for i in range(to_delete):
+            path = step_dirs[i][0]
+            try:
+                shutil.rmtree(path)
+                self.strategy.print(f"Deleted old checkpoint: {path}")
+            except Exception as e:
+                self.strategy.print(f"Failed to delete {path}: {e}")
+    
     def _group_agents_by_population(self):
         """Group self.agent_list by population_id.
 
@@ -1168,6 +1204,13 @@ class MultiAgentController(BaseController):
                         agent.save_actor_and_critic_model(folder)
                         if self.args.shared_agents:
                             break
+                    
+                    # Rotate checkpoints: keep only the latest max_ckpt_num
+                    if args.max_ckpt_num > 0:
+                        # Use the first agent's ckpt_path as reference
+                        ckpt_path = getattr(self.agent_list[0].agent_config, 'ckpt_path', 
+                                          self.agent_list[0].agent_config.save_path)
+                        self._rotate_checkpoints(ckpt_path, args.max_ckpt_num)
 
                 # === EVOLUTION: Check if evolution should trigger ===
                 if self.evolution is not None and steps % evolution_interval == 0 and steps > 0:

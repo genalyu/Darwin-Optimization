@@ -33,10 +33,9 @@ EXPERIMENT="${DATE}-${TIME}-CAPO"
 # mkdir -p "${ROOT_DIR}/saves/${EXPERIMENT}"
 mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}"
 mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}/save"
-mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}/ckpt"
 PROMPT_DATA="json@${ROOT_DIR}/datasets/blended"
 SAVE_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/save"
-CKPT_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/ckpt"
+CKPT_PATH="${SAVE_PATH}/ckpt"
 LOG_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/run.log"
 
 PRETRAIN_POP_A="/root/autodl-tmp/models/qwen2.5_3b"
@@ -46,7 +45,7 @@ WANDB_MODE="online"
 WANDB_KEY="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"
 WANDB_PATH="/root/autodl-tmp/saves/${EXPERIMENT}"
 PROMPT_MAX_LEN=4096
-GENERATE_MAX_LEN=2048
+GENERATE_MAX_LEN=4096
 
 export PYTORCH_NVML_BASED_CUDA_CHECK=1
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
@@ -125,7 +124,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.micro_train_batch_size=2 \
     default_agent.train_batch_size=64 \
     default_agent.num_episodes=1 \
-    default_agent.save_steps=50 \
+    default_agent.save_steps=100 \
     default_agent.eval_steps=10 \
     default_agent.logging_steps=1 \
     default_agent.max_samples=30000 \
@@ -155,6 +154,7 @@ ray job submit --address="http://localhost:8265" \
     packing_samples=True \
     mask_truncated_completions=True \
     shared_agents=False \
+    evolution_save_dir="${SAVE_PATH}/evolution" \
     prompt_data="${PROMPT_DATA}" \
     input_key="prompt" \
     label_key="answer" \

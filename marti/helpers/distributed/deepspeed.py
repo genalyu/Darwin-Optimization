@@ -326,8 +326,11 @@ class DeepspeedStrategy(ABC):
             output_state_dict_keys = set(output_state_dict.keys())
 
             # corner case for tie_word_embeddings, such as Qwen2-0.5B
-            if getattr(model_to_save.config, "tie_word_embeddings", False) and "lm_head.weight" in state_dict_keys:
-                state_dict_keys.remove("lm_head.weight")
+            # Handle both normal model (lm_head.weight) and LoRA model (base_model.model.lm_head.weight)
+            if getattr(model_to_save.config, "tie_word_embeddings", False):
+                for lm_head_key in ["lm_head.weight", "base_model.model.lm_head.weight"]:
+                    if lm_head_key in state_dict_keys:
+                        state_dict_keys.remove(lm_head_key)
 
             assert state_dict_keys.issubset(
                 output_state_dict_keys
