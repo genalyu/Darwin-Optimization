@@ -461,7 +461,19 @@ class MultiAgentController(BaseController):
         )
         ray.get(refs)
 
-        # 7. Create lightweight Agent objects (one per agent, sharing engines)
+        # 7. Save base model state for non-LoRA agents
+        # In non-LoRA mode, each agent needs to restore base weights before training
+        # (since unload_adapter is a no-op for full models).
+        # In LoRA mode, adapter_state=None is correct (adapter starts at zero).
+        is_lora = getattr(first_config, 'lora_rank', 0) > 0
+        base_model_state = None
+        if not is_lora:
+            base_model_state = ray.get(
+                actor_model._actor_handlers[0].save_adapter.remote())
+            print(f"[Population {pop_id}] Saved base model state for non-LoRA swap "
+                  f"({len(base_model_state)} params)")
+
+        # 8. Create lightweight Agent objects (one per agent, sharing engines)
         agents = []
         for agent_id, agent_config in agent_configs:
             for key, value in global_config.default_agent.items():
@@ -478,7 +490,7 @@ class MultiAgentController(BaseController):
                 generate_kwargs=generate_kwargs,
                 is_reasoning_model=agent_config.is_reasoning_model,
                 population_id=pop_id,
-                adapter_state=None,               # each agent starts with no adapter (uses base model)
+                adapter_state=base_model_state,   # non-LoRA: base weights; LoRA: None
             )
             agents.append(agent)
 
