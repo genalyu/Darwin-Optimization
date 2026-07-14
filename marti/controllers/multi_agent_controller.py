@@ -1085,8 +1085,19 @@ class MultiAgentController(BaseController):
         """
         # Build a temporary world with just this agent
         single_metadata = [agent.get_metadata()]
+        
+        # Create a minimal strategy wrapper to avoid pickle issues
+        # self.strategy contains unpicklable objects (e.g., DeepSpeed strategy)
+        class MinimalStrategy:
+            def __init__(self, args):
+                self.args = args
+                # Copy other attributes that MultiAgentWorld might need
+                self.is_colocate = False
+        
+        minimal_strategy = MinimalStrategy(self.strategy.args)
+        
         temp_world = MultiAgentWorld(
-            strategy=self.strategy,
+            strategy=minimal_strategy,
             agents=single_metadata,
             shared_tokenizer=self.shared_tokenizer
         )

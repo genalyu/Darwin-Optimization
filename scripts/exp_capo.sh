@@ -17,7 +17,7 @@ fi
 # Start Ray with large object store to avoid spilling to disk.
 # Object store uses mmap (sparse allocation), so virtual size != actual disk usage.
 # Only the data actually written consumes physical memory/disk.
-RAY_OBJECT_STORE_MEMORY=$((80 * 1024 * 1024 * 1024)) 
+RAY_OBJECT_STORE_MEMORY=$((60 * 1024 * 1024 * 1024))
 ray start --head \
     --port=6379 \
     --dashboard-host=0.0.0.0 \
@@ -124,15 +124,15 @@ ray job submit --address="http://localhost:8265" \
     default_agent.micro_train_batch_size=2 \
     default_agent.train_batch_size=64 \
     default_agent.num_episodes=1 \
-    default_agent.save_steps=100 \
+    default_agent.save_steps=50 \
     default_agent.eval_steps=10 \
     default_agent.logging_steps=1 \
-    default_agent.max_samples=30000 \
+    default_agent.max_samples=10000 \
     default_agent.micro_rollout_batch_size=2 \
     default_agent.rollout_batch_size=64 \
     default_agent.training_mode="rl" \
     default_agent.n_samples_per_prompt=6 \
-    default_agent.max_epochs=1 \
+    default_agent.max_epochs=4 \
     default_agent.prompt_max_len=${PROMPT_MAX_LEN} \
     default_agent.generate_max_len=${GENERATE_MAX_LEN} \
     default_agent.temperature=1.0 \
@@ -154,6 +154,7 @@ ray job submit --address="http://localhost:8265" \
     packing_samples=True \
     mask_truncated_completions=True \
     shared_agents=False \
+    evolution_interval=70 \
     evolution_save_dir="${SAVE_PATH}/evolution" \
     prompt_data="${PROMPT_DATA}" \
     input_key="prompt" \
