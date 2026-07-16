@@ -20,6 +20,9 @@ class TrajectoryCollector:
     def __init__(self, args):
         self.args = args
         self.top_ratio = getattr(args, "trajectory_top_ratio", 0.5)
+        # SFT 轨迹选择参数
+        self.correct_threshold = getattr(args, "trajectory_correct_threshold", 0.5)  # reward >= 此值视为正确答案
+        self.require_correct = getattr(args, "trajectory_require_correct", True)  # 是否只选择正确的轨迹
 
     def collect_best_trajectories(
         self,
@@ -95,9 +98,29 @@ class TrajectoryCollector:
         if not all_trajectories:
             return []
 
-        # Sort by reward descending
-        all_trajectories.sort(key=lambda x: x["reward"], reverse=True)
+        # SFT 轨迹选择策略
+        if self.require_correct:
+            # 1. 只保留正确的轨迹（reward >= threshold）
+            correct_trajectories = [
+                t for t in all_trajectories if t["reward"] >= self.correct_threshold
+            ]
 
-        # Keep top fraction
-        n_keep = max(1, int(len(all_trajectories) * top_ratio))
-        return all_trajectories[:n_keep]
+            if not correct_trajectories:
+                print(f"[TrajectoryCollector] Warning: No correct trajectories found (threshold={self.correct_threshold})")
+                return []
+
+            # 2. 按 reward 降序排序
+            correct_trajectories.sort(key=lambda x: x["reward"], reverse=True)
+
+            # 3. 取 top_ratio 比例，有多少用多少
+            n_keep = max(1, int(len(correct_trajectories) * top_ratio))
+            result = correct_trajectories[:n_keep]
+
+            print(f"[TrajectoryCollector] Selected {len(result)} correct trajectories "
+                  f"(out of {len(all_trajectories)} total, {len(correct_trajectories)} correct)")
+            return result
+        else:
+            # 原有逻辑：仅按 reward 排序
+            all_trajectories.sort(key=lambda x: x["reward"], reverse=True)
+            n_keep = max(1, int(len(all_trajectories) * top_ratio))
+            return all_trajectories[:n_keep]

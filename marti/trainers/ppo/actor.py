@@ -702,7 +702,8 @@ class ActorModelRayActor(BasePPORole):
         else:
             self._broadcast_to_vllm()
 
-    def sft_on_trajectories(self, trajectories, epochs=1, lr=1e-5):
+    def sft_on_trajectories(self, trajectories, epochs=1, lr=1e-5, batch_size=4,
+                           loss_scale=1.0, sft_weight=1.0):
         """
         Fine-tune on best trajectories for evolution SFT.
 
@@ -710,6 +711,9 @@ class ActorModelRayActor(BasePPORole):
             trajectories: list of {"sequences", "attention_mask", "action_mask", "reward"}
             epochs: number of SFT epochs
             lr: learning rate for SFT
+            batch_size: number of trajectories per batch
+            loss_scale: scale factor for SFT loss
+            sft_weight: weight of SFT relative to RL (for logging)
 
         Returns:
             status dict with SFT metrics
@@ -722,46 +726,68 @@ class ActorModelRayActor(BasePPORole):
         total_loss = 0.0
         num_steps = 0
 
+        loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-100)
+
         for epoch in range(epochs):
-            for traj in trajectories:
-                sequences = traj["sequences"]
-                if isinstance(sequences, torch.Tensor):
-                    sequences = sequences.unsqueeze(0).to(device)
-                else:
+            # Process trajectories in batches
+            for batch_start in range(0, len(trajectories), batch_size):
+                batch_trajectories = trajectories[batch_start:batch_start + batch_size]
+                if not batch_trajectories:
                     continue
 
-                attention_mask = traj.get("attention_mask")
-                if attention_mask is not None and isinstance(attention_mask, torch.Tensor):
-                    attention_mask = attention_mask.unsqueeze(0).to(device)
+                # Accumulate gradients over the batch
+                batch_loss_sum = 0.0
+                valid_count = 0
 
-                action_mask = traj.get("action_mask")
-                if action_mask is not None and isinstance(action_mask, torch.Tensor):
-                    action_mask = action_mask.unsqueeze(0).to(device)
+                for traj in batch_trajectories:
+                    sequences = traj["sequences"]
+                    if isinstance(sequences, torch.Tensor):
+                        sequences = sequences.unsqueeze(0).to(device)
+                    else:
+                        continue
 
-                label = torch.where(
-                    attention_mask.bool() if attention_mask is not None else torch.ones_like(sequences, dtype=torch.bool),
-                    sequences,
-                    -100,
-                )
+                    attention_mask = traj.get("attention_mask")
+                    if attention_mask is not None and isinstance(attention_mask, torch.Tensor):
+                        attention_mask = attention_mask.unsqueeze(0).to(device)
 
-                output = self.actor(sequences, attention_mask=attention_mask, return_output=True)
-                logits = output["logits"] if isinstance(output, dict) else output.logits
+                    action_mask = traj.get("action_mask")
+                    if action_mask is not None and isinstance(action_mask, torch.Tensor):
+                        action_mask = action_mask.unsqueeze(0).to(device)
 
-                # Simple cross-entropy loss on the response
-                shift_logits = logits[..., :-1, :].contiguous()
-                shift_labels = label[..., 1:].contiguous()
+                    label = torch.where(
+                        attention_mask.bool() if attention_mask is not None else torch.ones_like(sequences, dtype=torch.bool),
+                        sequences,
+                        -100,
+                    )
 
-                loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-100)
-                loss = loss_fn(
-                    shift_logits.view(-1, shift_logits.size(-1)),
-                    shift_labels.view(-1),
-                )
+                    output = self.actor(sequences, attention_mask=attention_mask, return_output=True)
+                    logits = output["logits"] if isinstance(output, dict) else output.logits
 
-                self.strategy.backward(loss, self.actor, self.actor_optim)
-                self.strategy.optimizer_step(self.actor_optim, self.actor, self.actor_scheduler, name="actor")
+                    # Simple cross-entropy loss on the response
+                    shift_logits = logits[..., :-1, :].contiguous()
+                    shift_labels = label[..., 1:].contiguous()
 
-                total_loss += loss.item()
-                num_steps += 1
+                    loss = loss_fn(
+                        shift_logits.view(-1, shift_logits.size(-1)),
+                        shift_labels.view(-1),
+                    )
+
+                    # Scale loss by loss_scale and normalize by batch size
+                    scaled_loss = loss * loss_scale / len(batch_trajectories)
+                    self.strategy.backward(scaled_loss, self.actor, self.actor_optim)
+
+                    batch_loss_sum += loss.item()
+                    valid_count += 1
+
+                if valid_count > 0:
+                    self.strategy.optimizer_step(self.actor_optim, self.actor, self.actor_scheduler, name="actor")
+                    total_loss += batch_loss_sum / valid_count
+                    num_steps += 1
 
         avg_loss = total_loss / max(num_steps, 1)
-        return {"sft_loss": avg_loss, "num_steps": num_steps}
+        return {
+            "sft_loss": avg_loss,
+            "num_steps": num_steps,
+            "sft_weight": sft_weight,
+            "loss_scale": loss_scale,
+        }

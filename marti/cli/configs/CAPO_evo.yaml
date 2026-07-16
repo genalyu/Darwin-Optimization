@@ -32,11 +32,29 @@ evolution_enabled: true
 evolution_interval: 5           # e: every n RL steps
 fitness_lookback_steps: 3        # f: fitness = mean reward of last 3 steps
 selection_top_k: 2               # top-2 agents per population survive
+
+# Global top-k selection (set to null to disable, use per-population top-k)
+# selection_global_top_k: 4     # Select top-4 globally across all populations
+selection_min_per_pop: 2        # Minimum agents per population in global selection
+
 gaussian_noise_levels: [0.0, 0.01, 0.02]  # first MUST be 0.0 (stable copy)
 model_merge_method: "slerp"
 model_merge_weights: "fitness_proportional"
+
+# SFT on evolution trajectories
 evolution_sft_epochs: 1
 evolution_sft_lr: 1.0e-5
+# SFT intensity control
+evolution_sft_loss_scale: 1.0        # Scale factor for SFT loss
+evolution_sft_weight: 1.0            # Weight of SFT relative to RL
+evolution_sft_num_trajectories: 10   # Number of trajectories to use for SFT
+evolution_sft_batch_size: 4          # Batch size for SFT training
+# Trajectory selection: only use correct trajectories, use as many as available
+trajectory_correct_threshold: 1.0    # Reward >= 1.0 = correct (binary: 0=wrong, 1=correct)
+trajectory_require_correct: true     # Only use correct trajectories (no incorrect ones)
+                                     # If no correct trajectories found, skip SFT
+trajectory_top_ratio: 0.5            # Among correct trajectories, keep top 50%
+
 problem_generation_enabled: true
 problem_scoring_method: "llm_judge"
 evolution_save_dir: "./ckpt/evolution"

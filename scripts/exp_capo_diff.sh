@@ -39,7 +39,7 @@ CKPT_PATH="${SAVE_PATH}/ckpt"
 LOG_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/run.log"
 
 PRETRAIN_POP_A="/root/autodl-tmp/models/qwen2.5_7b"
-PRETRAIN_POP_B="/root/autodl-tmp/models/llama3.2_3b"
+PRETRAIN_POP_B="/root/autodl-tmp/models/qwen2.5-7b"
 
 WANDB_MODE="online"
 WANDB_KEY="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"

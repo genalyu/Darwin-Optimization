@@ -26,6 +26,11 @@ class EvolutionSFT:
         self.args = args
         self.sft_epochs = getattr(args, "evolution_sft_epochs", 1)
         self.sft_lr = getattr(args, "evolution_sft_lr", 1e-5)
+        # SFT 作用程度调节参数
+        self.sft_loss_scale = getattr(args, "evolution_sft_loss_scale", 1.0)  # 缩放 SFT loss
+        self.sft_weight = getattr(args, "evolution_sft_weight", 1.0)  # SFT 权重（相对于 RL）
+        self.sft_num_trajectories = getattr(args, "evolution_sft_num_trajectories", 10)  # 使用的轨迹数量
+        self.sft_batch_size = getattr(args, "evolution_sft_batch_size", 4)  # SFT batch size
 
     def train_on_best_trajectories(
         self,
@@ -46,9 +51,12 @@ class EvolutionSFT:
             print(f"[EvolutionSFT] Skipping SFT for {pop_name}: no trajectories or agents")
             return
 
+        # Limit number of trajectories to use
+        trajectories_to_use = best_trajectories[:self.sft_num_trajectories]
+
         print(
-            f"[EvolutionSFT] Training {pop_name} on {len(best_trajectories)} "
-            f"best trajectories for {self.sft_epochs} epochs"
+            f"[EvolutionSFT] Training {pop_name} on {len(trajectories_to_use)} "
+            f"best trajectories (out of {len(best_trajectories)}) for {self.sft_epochs} epochs"
         )
 
         for agent_id, agent, score in selected_agents:
@@ -59,9 +67,12 @@ class EvolutionSFT:
             refs = []
             for worker in agent.actor_model_group._actor_handlers:
                 ref = worker.sft_on_trajectories.remote(
-                    best_trajectories,
+                    trajectories_to_use,
                     self.sft_epochs,
                     self.sft_lr,
+                    self.sft_batch_size,
+                    self.sft_loss_scale,
+                    self.sft_weight,
                 )
                 refs.append(ref)
 

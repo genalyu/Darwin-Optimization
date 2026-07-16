@@ -65,6 +65,10 @@ class MultiAgentController(BaseController):
         # create samples maker
         self.world = MultiAgentWorld(strategy=self.strategy, agents=[agent.get_metadata() for agent in self.agent_list], shared_tokenizer=self.shared_tokenizer)
 
+        # Pre-cache per-agent worlds via ray.put() to avoid repeated pickle issues.
+        # Tokenizers contain unpicklable function refs, so we pickle once and cache.
+        self._cache_per_agent_worlds()
+
         # Initialize evolutionary ecosystem if enabled
         self.evolution = None
         if getattr(self.args, "evolution_enabled", False):
@@ -1075,6 +1079,26 @@ class MultiAgentController(BaseController):
             populations[pop_id].append(agent)
         return populations
 
+    def _cache_per_agent_worlds(self):
+        """Pre-create per-agent worlds and cache them via ray.put().
+
+        Tokenizers contain unpicklable function refs (e.g., to_custom_binary).
+        By calling ray.put() once during build(), Ray serializes and stores the
+        object in its object store. Subsequent calls reuse the cached reference
+        without re-pickling.
+
+        Must be called after agent list is built/updated (including after evolution).
+        """
+        self._per_agent_world_refs = {}
+        for agent in self.agent_list:
+            single_metadata = [agent.get_metadata()]
+            temp_world = MultiAgentWorld(
+                strategy=self.strategy,
+                agents=single_metadata,
+                shared_tokenizer=self.shared_tokenizer,
+            )
+            self._per_agent_world_refs[agent.agent_id] = ray.put(temp_world)
+
     def _generate_for_single_agent(self, agent, rand_prompts, steps):
         """Generate samples using only one agent's model (via shared vLLM engine).
 
@@ -1083,32 +1107,25 @@ class MultiAgentController(BaseController):
 
         Returns: processed sample data for this agent
         """
-        # Build a temporary world with just this agent
-        single_metadata = [agent.get_metadata()]
-        
-        # Create a minimal strategy wrapper to avoid pickle issues
-        # self.strategy contains unpicklable objects (e.g., DeepSpeed strategy)
-        class MinimalStrategy:
-            def __init__(self, args):
-                self.args = args
-                # Copy other attributes that MultiAgentWorld might need
-                self.is_colocate = False
-        
-        minimal_strategy = MinimalStrategy(self.strategy.args)
-        
-        temp_world = MultiAgentWorld(
-            strategy=minimal_strategy,
-            agents=single_metadata,
-            shared_tokenizer=self.shared_tokenizer
-        )
+        # Use pre-cached world reference (pickled once during build/evolution)
+        world_ref = self._per_agent_world_refs.get(agent.agent_id)
+        if world_ref is None:
+            # Fallback: cache now if not found (e.g., new agent after evolution)
+            single_metadata = [agent.get_metadata()]
+            temp_world = MultiAgentWorld(
+                strategy=self.strategy,
+                agents=single_metadata,
+                shared_tokenizer=self.shared_tokenizer,
+            )
+            world_ref = ray.put(temp_world)
+            self._per_agent_world_refs[agent.agent_id] = world_ref
 
         # Generate using the standard flow but with single agent
         world_size = 1  # single rank for single agent generation
         all_prompts = rand_prompts
 
-        # Use the temp world to generate samples
         samples_ref = generate_samples_remote.remote(
-            temp_world, all_prompts, 0, world_size)
+            world_ref, all_prompts, 0, world_size)
         result = ray.get(samples_ref)
 
         # Multi-agent parallel workflow returns:
@@ -1271,5 +1288,8 @@ class MultiAgentController(BaseController):
             agents=[agent.get_metadata() for agent in self.agent_list],
             shared_tokenizer=self.shared_tokenizer,
         )
+
+        # Re-cache per-agent worlds after evolution changed agents
+        self._cache_per_agent_worlds()
 
         print(f"[Evolution] Cycle complete. Population rebuilt.\n")
