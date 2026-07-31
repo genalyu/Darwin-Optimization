@@ -3,19 +3,21 @@
 > **Paper**: *Darwin Optimization: Training Agent Populations Guided by the Theory of Evolution*
 
 <p align="center">
-  <img src="assets/fig1_comparison.pdf" width="45%" />
-  <img src="assets/fig2_overview.pdf" width="45%" />
+  <img src="assets/fig1_comparison.png" width="80%" />
 </p>
 
 This repository contains the official implementation of **Darwin Optimization (DO)**, a co-evolutionary training framework for populations of agents. DO draws inspiration from the Darwinian Theory of Evolution to train agent populations through two complementary components:
 
-1. **Cross-Agent Policy Optimization (CAPO)** — a critic-free advantage estimator with three hierarchical normalization levels that simulate individual variation (L3, response-level), intra/inter-species competition (L2, agent-level), and environmental adaptation (L1, task-level). CAPO generalizes existing methods: setting parameters recovers GRPO, REINFORCE++, and other algorithms as special cases.
-
-2. **Population-level Co-Evolutionary Cycle** — every $e$ RL training steps, populations undergo natural selection (top-$k$ survival), mutual aid (SFT on elite responses), reproduction (fitness-weighted SLERP merging), and mutation (structured Gaussian perturbation). These operators maintain population diversity and prevent entropy collapse.
+<p align="center">
+  <img src="assets/fig3_capo.png" width="80%" />
+</p>
+1. Cross-Agent Policy Optimization (CAPO) — a critic-free advantage estimator with three hierarchical normalization levels that simulate individual variation (L3, response-level), intra/inter-species competition (L2, agent-level), and environmental adaptation (L1, task-level). CAPO generalizes existing methods: setting parameters recovers GRPO, REINFORCE++, and other algorithms as special cases.
 
 <p align="center">
-  <img src="assets/fig3_capo.pdf" width="80%" />
+  <img src="assets/fig2_overview.png" width="80%" />
 </p>
+2. Population-level Co-Evolutionary Cycle — every e RL training steps, populations undergo natural selection (top-$k$ survival), mutual aid (SFT on elite responses), reproduction (fitness-weighted SLERP merging), and mutation (structured Gaussian perturbation). These operators maintain population diversity and prevent entropy collapse.
+
 
 **Key results** (Qwen-2.5-3B, MATH-500): DO achieves 56.7% accuracy, outperforming GRPO + Co-Evol by 2.3 points and the best existing framework (CAPO + WARP) by 1.8 points. DO also demonstrates superior out-of-distribution generalization, with an OOD/ID improvement ratio of 0.85 compared to 0.60 for CAPO + CoMAS.
 
