@@ -346,3 +346,56 @@ class SyncChecks(unittest.TestCase):
         text.load_weights = lambda weights: set()
         with self.assertRaises(RuntimeError):
             load_actor_weight(model,key,weight)
+
+class AblationChecks(unittest.TestCase):
+    def test_axes(self):
+        from marti.capo import coefficients
+        r = torch.tensor([[[0.,0.],[0.,1.]],[[1.,0.],[1.,1.]],[[0.,1.],[1.,0.]]]).double()
+        local = r-r.mean(-1,keepdim=True)
+        pooled = r-r.mean((1,2),keepdim=True)
+        def normalized(x):
+            return x/(x.square().mean().sqrt()+1e-8)
+        for key in ('original','direct'):
+            torch.testing.assert_close(coefficients(r,key), normalized(pooled))
+        torch.testing.assert_close(coefficients(r,'without_l1'), pooled)
+        torch.testing.assert_close(coefficients(r,'without_l3'), normalized(pooled-local))
+        torch.testing.assert_close(coefficients(r,'local_b'), normalized(local))
+        with self.assertRaises(ValueError):
+            coefficients(r,'lite')
+        torch.testing.assert_close(coefficients(r[:,:,:1],'lite'),coefficients(r[:,:,:1],'original'))
+        r[2,1]=0
+        local = r-r.mean(-1,keepdim=True)
+        a = torch.stack([normalized(x) for x in local.unbind(1)],1)
+        torch.testing.assert_close(coefficients(r,'local_a'),a)
+        g = torch.stack([normalized(x) for x in local.flatten(0,1)]).reshape_as(r)
+        torch.testing.assert_close(coefficients(r,'grpo'),g)
+        torch.testing.assert_close(coefficients(r,'serial'), normalized(torch.stack([normalized(x) for x in g])))
+        between = (r.mean(-1,keepdim=True)-r.mean((1,2),keepdim=True))
+        torch.testing.assert_close(coefficients(r,'separate'), normalized(g+torch.stack([normalized(x) for x in between])))
+        for key in ('original','local_a','local_b','without_l1','without_l3','grpo','serial','separate'):
+            self.assertFalse(coefficients(torch.ones_like(r),key).any())
+
+    def test_random_selection(self):
+        from marti.capo import random_survivors
+        groups = {k:[(i,None) for i in range(k,k+3)] for k in (0,3)}
+        fitness = {i:i/6 for i in range(6)}
+        x = random_survivors(groups,fitness,42,8)
+        self.assertEqual(x,random_survivors(groups,fitness,42,8))
+        for k,selected in x.items():
+            self.assertEqual(len(set(i for i,_,_ in selected)),2)
+            for i,_,score in selected:
+                self.assertIn((i,None),groups[k])
+                self.assertEqual(score,fitness[i])
+
+    def test_update_plan(self):
+        from marti.capo import update_plan
+        for width in (1,2,4):
+            for samples,batch,updates in [(6,64,12),(1,32,4)]:
+                args=NS(actor_num_nodes=1,actor_num_gpus_per_node=width,
+                        micro_train_batch_size=batch//(4*width),rollout_batch_size=32,
+                        n_samples_per_prompt=samples,train_batch_size=batch,
+                        max_epochs=4,schedule_rollouts=200)
+                self.assertEqual(update_plan(args),(updates,200*updates))
+                args.micro_train_batch_size+=1
+                with self.assertRaises(ValueError):
+                    update_plan(args)

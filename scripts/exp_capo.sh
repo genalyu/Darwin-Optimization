@@ -49,8 +49,27 @@ else
     VLLM_GPU_MEM=0.4
 fi
 
+VARIANT="${CAPO_VARIANT:-original}"
+MODE="${EVOLUTION_MODE:-full}"
+REPEATS=6
+TRAIN_BATCH=64
+EVOLVE=True
+case "$VARIANT" in
+    A|B) [[ "$MODE" == full ]] || exit 2 ;;
+    lite) REPEATS=1; TRAIN_BATCH=32 ;;
+    original|direct|without_l3|local_b|without_l1|local_a|grpo|serial|separate) ;;
+    *) echo "Invalid estimator"; exit 2 ;;
+esac
+case "$MODE" in
+    none) EVOLVE=False ;;
+    full|random|no_mutation|no_sft|shared_sft) ;;
+    *) echo "Invalid evolution mode"; exit 2 ;;
+esac
 python3 -m marti.cli.commands.train --config-name CAPO_evo \
-    capo_variant="${CAPO_VARIANT:-original}" \
+    capo_variant="$VARIANT" \
+    evolution_mode="$MODE" \
+    evolution_enabled="$EVOLVE" \
+    n_samples_per_prompt="$REPEATS" \
     advantage_estimator="CAPO" \
     agent_workflow="parallel" \
     workflow_version=old \
@@ -73,8 +92,9 @@ python3 -m marti.cli.commands.train --config-name CAPO_evo \
     shared_vllm_engines=True \
     default_agent.pretrain="${PRETRAIN_POP_A}" \
     default_agent.save_path="${SAVE_PATH}" \
-    default_agent.micro_train_batch_size=2 \
-    default_agent.train_batch_size=64 \
+    'default_agent.adam_betas=[0.9,0.999]' \
+    default_agent.micro_train_batch_size=$((TRAIN_BATCH / (4 * GPU_PER_POPULATION))) \
+    default_agent.train_batch_size="$TRAIN_BATCH" \
     default_agent.num_episodes=4 \
     default_agent.save_steps=50 \
     default_agent.eval_steps=10 \
@@ -83,7 +103,7 @@ python3 -m marti.cli.commands.train --config-name CAPO_evo \
     default_agent.micro_rollout_batch_size=2 \
     default_agent.rollout_batch_size=32 \
     default_agent.training_mode="rl" \
-    default_agent.n_samples_per_prompt=6 \
+    default_agent.n_samples_per_prompt="$REPEATS" \
     default_agent.max_epochs=4 \
     default_agent.prompt_max_len=${PROMPT_MAX_LEN} \
     default_agent.generate_max_len=${GENERATE_MAX_LEN} \

@@ -653,7 +653,7 @@ class MultiAgentController(BaseController):
         from marti.capo import assign
         variant = getattr(self.args, "capo_variant", "original")
         counts = assign(shards, self.args.n_samples_per_prompt, self.num_agents, variant)
-        if variant != "original" and self.evolution is not None:
+        if variant in ("A", "B") and self.evolution is not None:
             if counts.shape != (32,6):
                 raise ValueError("expected 32 complete rollout questions")
             self.evolution.coverage_window.append({a.agent_id: col for a,col in zip(self.agent_list,counts.T)})
@@ -751,6 +751,8 @@ class MultiAgentController(BaseController):
             workers = shared_actor._actor_handlers
             capture = (self.args.perturbation_noise_scaling == "approx_fisher" or
                        self.args.perturbation_layer_selection == "top_k_layers")
+            capture = (capture and self.evolution is not None and
+                       getattr(self.args, "evolution_mode", "full") not in ("shared_sft", "no_mutation"))
             decay = self.args.perturbation_fisher_decay if capture else None
             ray.get([w.begin_policy.remote(agent.agent_id, agent.adapter_state, decay) for w in workers])
 
@@ -1095,7 +1097,7 @@ class MultiAgentController(BaseController):
         if getattr(args, "rollout_limit", None) in (2, 9):
             if steps != args.rollout_limit + 1:
                 raise RuntimeError("incomplete debug run")
-            if args.rollout_limit == 9 and (self.evolution is None or self.evolution.evolution_step != 1):
+            if args.rollout_limit == 9 and args.evolution_enabled and (self.evolution is None or self.evolution.evolution_step != 1):
                 raise RuntimeError("expected one evolution cycle")
             self.save_logs(args, steps - 1, self.evaluate_tasks(steps - 1), None)
 

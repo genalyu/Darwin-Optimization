@@ -19,6 +19,14 @@ def modulate(r, variant):
     return local * (1 + 2 * peers.prod(-1,keepdim=True))
 
 
+def random_survivors(populations, fitness, seed, step):
+    """Sample two per population without consuming the mutation RNG."""
+    import random
+    rng = random.Random(f"{seed}:{step}")
+    return {name: [(aid, agent, fitness[aid]) for aid,agent in rng.sample(list(group), 2)]
+            for name,group in populations.items()}
+
+
 def survivors(history, populations):
     """Optimize coverage exactly in units of 1/6**4 per training question."""
     groups = [[aid for aid,_ in group] for group in populations.values()]
@@ -36,6 +44,45 @@ def survivors(history, populations):
               for i in best}
     return {key:[(i,a,scores[i]) for i,a in members if i in scores]
             for key,members in populations.items()}
+
+
+def coefficients(r, variant):
+    """Question x policy x sample, after collecting every data-parallel shard."""
+    r = r.double()
+    local = r.mean(-1, keepdim=True)
+    residual = r - local
+    correction = local - local.mean(1, keepdim=True)
+
+    def scale(x, axes=None):
+        return x / (x.std(dim=axes, unbiased=False, keepdim=True) + 1e-8)
+
+    if variant in ("A", "B"):
+        return scale(modulate(r, variant))
+    if variant == "original":
+        return scale(residual + correction)
+    if variant == "direct":
+        return scale(r - r.mean((1,2), keepdim=True))
+    if variant == "lite":
+        if r.size(-1) != 1:
+            raise ValueError("CAPO-lite requires one response per policy")
+        return scale(correction)
+    if variant == "without_l3":
+        return scale(correction.expand_as(r))
+    if variant == "local_b":
+        return scale(residual)
+    if variant == "without_l1":
+        return residual + correction
+    if variant == "local_a":
+        return scale(residual, (0,2))
+    if variant == "grpo":
+        return scale(residual, -1)
+    if variant == "serial":
+        z = scale(residual, -1)
+        z = scale(z - z.mean((1,2), keepdim=True), (1,2))
+        return scale(z - z.mean())
+    if variant == "separate":
+        return scale(scale(residual, -1) + scale(correction, 1))
+    raise ValueError(f"unknown estimator {variant}")
 
 
 def assign(ranks, repeats, agents, variant="original"):
@@ -66,10 +113,7 @@ def assign(ranks, repeats, agents, variant="original"):
     if not torch.isfinite(r).all():
         raise ValueError("nonfinite reward")
     r = r.reshape(-1, agents, repeats)
-    local = r.mean(-1, keepdim=True)
-    centered = ((r - local) + (local - local.mean(1, keepdim=True))
-                if variant == "original" else modulate(r, variant))
-    adv = centered / (centered.std(unbiased=False) + 1e-8)
+    adv = coefficients(r, variant)
     out = [torch.empty_like(s.labels, dtype=torch.float32) for s in batches]
     for (b, i), value in zip(slots, adv.flatten().tolist()):
         out[b][i] = value
@@ -139,3 +183,14 @@ def padded_rollouts(prompts, outputs, pad):
         tokens[i,start:end]=torch.tensor(list(context)+list(answer))
         mask[i,start:end]=1
     return tokens,mask,mask[:,p:].bool()
+
+
+def update_plan(args):
+    """Per-policy optimizer clock. Debug runs follow the same LR prefix."""
+    n = args.rollout_batch_size * args.n_samples_per_prompt
+    batch = args.train_batch_size
+    micro = args.micro_train_batch_size * args.actor_num_nodes * args.actor_num_gpus_per_node
+    if n % batch or batch != 4*micro:
+        raise ValueError("expected complete batches with four accumulation steps")
+    per_rollout = args.max_epochs * (n // batch)
+    return per_rollout, per_rollout * args.schedule_rollouts

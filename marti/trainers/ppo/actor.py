@@ -97,7 +97,8 @@ class ActorPPOTrainer(PPOTrainer):
             # https://github.com/OpenRLHF/OpenRLHF/issues/313
             import vllm
 
-            if not vllm.__version__ == "0.4.2" and not vllm.__version__ >= "0.6.4":
+            from packaging.version import Version
+            if vllm.__version__ != "0.4.2" and Version(vllm.__version__) < Version("0.6.4"):
                 backend = "gloo"
                 print(
                     "Warning: using --vllm_sync_backend=gloo for `not vLLM version == 0.4.2 and not vllm.__version__ >= 0.6.4`"
@@ -435,12 +436,16 @@ class ActorModelRayActor(BasePPORole):
             actor, lr=args.actor_learning_rate, betas=strategy.args.adam_betas, weight_decay=args.l2
         )
 
+        scheduler_name = getattr(args, "actor_scheduler", "cosine_with_min_lr")
+        if hasattr(args, "schedule_rollouts"):
+            from marti.capo import update_plan
+            self.expected_updates, max_steps = update_plan(args)
         actor_scheduler = get_scheduler(
-            getattr(args, "actor_scheduler", "cosine_with_min_lr"),
+            scheduler_name,
             actor_optim,
-            num_warmup_steps=math.ceil(max_steps * args.lr_warmup_ratio),
+            num_warmup_steps=getattr(args, "actor_warmup_updates", math.ceil(max_steps * args.lr_warmup_ratio)),
             num_training_steps=max_steps,
-            scheduler_specific_kwargs={"min_lr": args.actor_learning_rate * 0.1},
+            scheduler_specific_kwargs={"min_lr": args.actor_learning_rate * 0.1} if scheduler_name == "cosine_with_min_lr" else {},
         )
 
         if args.gradient_checkpointing:
@@ -540,7 +545,12 @@ class ActorModelRayActor(BasePPORole):
         torch.cuda.empty_cache()
         if pretrain_dataset is not None:
             self.trainer.pretrain_dataloader = self.create_pretrain_dataloader(pretrain_dataset)
+        start_updates = self.actor.model.global_steps
         status = self.trainer.fit(steps, samples_ref)
+        if hasattr(self, "expected_updates"):
+            actual = self.actor.model.global_steps - start_updates
+            if actual != self.expected_updates:
+                raise RuntimeError(f"expected {self.expected_updates} actor updates, got {actual}")
         self.trainer.pretrain_dataloader = None
         status["agent"] = self.rolename
         torch.cuda.empty_cache()

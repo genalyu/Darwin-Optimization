@@ -43,7 +43,8 @@ def _rationalize_config(cfg: DictConfig):
 
     if cfg.vllm_num_engines >= 1 and cfg.enable_prefix_caching:
         import vllm
-        if vllm.__version__ < "0.7.0":
+        from packaging.version import Version
+        if Version(vllm.__version__) < Version("0.7.0"):
             cfg.enable_prefix_caching = False
             print("[Warning] Disable prefix cache because vLLM updates weights without updating the old KV Cache for vLLM version below 0.7.0.")
 

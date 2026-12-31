@@ -50,6 +50,11 @@ class EvolutionaryEcosystem:
             populations_config: {pop_name: {"base_model": path, "agents_per_population": b}}
             tokenizer: shared tokenizer
         """
+        self.mode = getattr(args, "evolution_mode", "full")
+        if self.mode not in {"full", "no_mutation", "no_sft", "random", "shared_sft"}:
+            raise ValueError("invalid evolution mode")
+        if getattr(args, "capo_variant", "original") in ("A","B") and self.mode != "full":
+            raise ValueError("A/B require the same full evolution protocol")
         self.strategy = strategy
         self.args = args
         from collections import deque
@@ -173,8 +178,14 @@ class EvolutionaryEcosystem:
         )
         print(f"[Evolution] Populations: {list(agent_list_by_pop.keys())}")
 
-        # Step 3: Natural selection per population
-        if getattr(self.args, "capo_variant", "original") in ("A","B"):
+        if self.mode == "shared_sft":
+            selected_by_pop = {key: [(aid, agent, fitness_scores[aid]) for aid, agent in group]
+                               for key,group in agent_list_by_pop.items()}
+        elif self.mode == "random":
+            from marti.capo import random_survivors
+            selected_by_pop = random_survivors(agent_list_by_pop, fitness_scores, self.args.seed, step)
+
+        elif getattr(self.args, "capo_variant", "original") in ("A","B"):
             from marti.capo import survivors
             if self.merger.weight_strategy != "fitness_proportional":
                 raise ValueError("marginal contribution weighting required")
@@ -193,7 +204,7 @@ class EvolutionaryEcosystem:
             self.trajectory_collector.correct_threshold if self.trajectory_collector.require_correct else -float("inf"))
         print(f"[Evolution] Collected {len(best_trajectories)} best trajectories")
 
-        if getattr(self.args, "rollout_limit", None) == 9 and not best_trajectories:
+        if self.mode != "no_sft" and getattr(self.args, "rollout_limit", None) == 9 and not best_trajectories:
             raise RuntimeError("cycle check requires SFT trajectories")
 
         # Step 5: Per-population evolution
@@ -205,6 +216,15 @@ class EvolutionaryEcosystem:
             if not selected:
                 raise RuntimeError(f"{pop_name}: no survivors")
 
+            if self.mode == "shared_sft":
+                if best_trajectories:
+                    import ray
+                    self.sft_trainer.train_on_best_trajectories(pop_name, selected, best_trajectories)
+                    for aid, agent, _ in selected:
+                        # New SFT weights invalidate the saved pre-SFT master.
+                        ray.get([w.reset_policy.remote(aid) for w in agent.actor_model_group._actor_handlers])
+                continue
+
             # 5a: Model merge
             merged_weights = self.merger.merge_per_population(
                 {pop_name: selected}
@@ -215,7 +235,7 @@ class EvolutionaryEcosystem:
                 raise RuntimeError(f"{pop_name}: merge failed")
 
             fisher = None
-            if (self.perturber.noise_scaling == "approx_fisher" or
+            if self.mode != "no_mutation" and (self.perturber.noise_scaling == "approx_fisher" or
                     self.perturber.layer_selection == "top_k_layers"):
                 import ray
                 aid, parent, _ = max(selected, key=lambda item: item[2])
@@ -225,9 +245,11 @@ class EvolutionaryEcosystem:
                     raise RuntimeError("parent sensitivity and merged adapter keys differ")
 
             # 5c: Gaussian perturbation + reproduction
-            offspring = self.perturber.reproduce(
-                pop_merged, fisher_accum=fisher
-            )
+            if self.mode == "no_mutation":
+                from copy import deepcopy
+                offspring = [deepcopy(pop_merged) for _ in range(b)]
+            else:
+                offspring = self.perturber.reproduce(pop_merged, fisher_accum=fisher)
             print(f"[Evolution] {pop_name}: Generated {len(offspring)} offspring")
 
             # 5d: Population replacement (load perturbed weights into agents)
@@ -237,7 +259,7 @@ class EvolutionaryEcosystem:
             print(f"[Evolution] {pop_name}: Rebuilt population ({len(new_pop_agents)} agents)")
 
             # 5e: SFT on best trajectories (fine-tune offspring before next RL cycle)
-            if best_trajectories:
+            if self.mode != "no_sft" and best_trajectories:
                 self.sft_trainer.train_on_best_trajectories(
                     pop_name, [(aid, a, None) for aid, a in new_pop_agents], best_trajectories
                 )

@@ -92,3 +92,7 @@ capo_variant: original
 perturbation_layer_selection: skip_infra
 perturbation_noise_scaling: approx_fisher
 perturbation_fisher_decay: 0.95
+evolution_mode: full
+schedule_rollouts: 200
+actor_warmup_updates: 10
+actor_scheduler: cosine
