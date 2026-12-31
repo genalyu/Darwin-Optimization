@@ -47,9 +47,17 @@ def build(out):
     dev=read('datasets/blended/test.json')
     for r in dev:
         held[norm(r['prompt'])]=r['id']
+    if __package__:
+        from .source_rows import sources as fetch_sources, evaluation, math_index, math_match, URLS
+    else:
+        from source_rows import sources as fetch_sources, evaluation, math_index, math_match, URLS
+    raw=fetch_sources(out/'raw')
+    sources_map={URLS[k]:v[1] for k,v in raw.items()}
+    upstream=evaluation(raw)
+    math=math_index(raw)
     benchmarks={}
     for name in EVAL:
-        rows=read('maslab/datasets/'+name+'.json')
+        rows=upstream[name] if name in upstream else read('maslab/datasets/'+name+'.json')
         if not rows or len(rows)>500:
             raise ValueError(name)
         for i,r in enumerate(rows):
@@ -63,7 +71,7 @@ def build(out):
                     raise ValueError(i)
             if name=='MBPP':
                 ast.parse('\n'.join(r['gt']))
-            held[norm(r['query'])]=f'{name}:{i}'
+            held[norm(r.get('body',r['query']))]=f'{name}:{i}'
         benchmarks[name]=rows
         counts[name]=len(rows)
     if len(set(r['id'] for r in train+dev))!=len(train)+len(dev):
@@ -75,6 +83,8 @@ def build(out):
     for key,rows in groups.items():
         for r in rows:
             reason=invalid(r)
+            if r['task']=='math' and not math_match(math,r):
+                reason='unmatched_math'
             if key in held:
                 reason='held:'+held[key]
             elif len(rows)>1:
@@ -101,10 +111,10 @@ def build(out):
     hashes={name:save(out/'eval'/(name+'.json'),rows) for name,rows in benchmarks.items()}
     hashes['train']=save(out/'blended/train.json',selected)
     hashes['dev']=save(out/'blended/test.json',dev)
-    meta=dict(inputs=sources,outputs=hashes,excluded=excluded,eval_counts=counts,
+    meta=dict(upstream=sources_map,inputs=sources,outputs=hashes,excluded=excluded,eval_counts=counts,
               train_counts=collections.Counter(r['task'] for r in selected),
               eligible={k:len(v) for k,v in pool.items()},status='candidate',
-              unresolved=['source difficulty','official evaluation order and split','semantic leakage','gold correctness'])
+              unresolved=['KodCode difficulty','WebInstruct provenance','GPQA and SciBench order and split','semantic leakage','gold correctness'])
     print(save(out/'manifest.json',meta),meta['train_counts'],counts,collections.Counter(excluded.values()))
 
 

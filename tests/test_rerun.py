@@ -127,3 +127,22 @@ class Checks(unittest.TestCase):
         self.assertEqual(merger._compute_weights(result[0]),[.75,.25])
         self.assertEqual(merger._compute_weights(result[1]),[.5,.5])
         self.assertAlmostEqual(merger.merge_per_population(result)[0]['w'].item(),.5)
+
+    def test_math_provenance(self):
+        from scripts.source_rows import math_match
+        r = dict(prompt="p",answer="2")
+        ref = dict(level="Level 4",solution=r"\boxed{2}")
+        index={"p":[("algebra",7,ref)]}
+        self.assertTrue(math_match(index,r))
+        self.assertEqual(r['source_id'],'algebra/train/7')
+        ref['solution'] += r"\boxed{3}"
+        self.assertFalse(math_match(index,r))
+        ref.update(level="Level 3",solution=r"\boxed{2}")
+        self.assertFalse(math_match(index,r))
+
+    def test_eval_isolated(self):
+        from maslab.utils.coding import verify_answer
+        from marti.verifiers import verify_coding
+        self.assertIs(verify_answer,verify_coding.verify_answer)
+        with patch.object(verify_coding,'sandbox',side_effect=RuntimeError),self.assertRaises(RuntimeError):
+            verify_answer('```python\npass\n```','assert True')

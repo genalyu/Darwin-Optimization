@@ -14,6 +14,8 @@ def check(root):
         raise ValueError("unexpected mixture")
     if set(manifest["outputs"])!={"train","dev","GSM8K","MATH-500","HumanEval","MBPP","SciBench","GPQA","MMLU"}:
         raise ValueError("missing dataset")
+    if manifest["status"] == "verified" and (manifest.get("unresolved",True) or not manifest.get("upstream")):
+        raise ValueError("unresolved benchmark provenance")
     return manifest["status"]
 
 
