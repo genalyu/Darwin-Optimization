@@ -25,14 +25,22 @@ class GPTLMLoss(nn.Module):
         return self.loss(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
 
 
+def completion_mask(mask, truncated):
+    """Replay batches left-pad the action tokens separately from their prompts."""
+    if mask.ndim!=2 or truncated is None or truncated.shape!=(mask.shape[0],):
+        raise ValueError("missing or misaligned completion flags")
+    return mask.bool() & ~truncated.to(device=mask.device,dtype=torch.bool)[:,None]
+
+
 class PolicyLoss(nn.Module):
     """
     Policy Loss for PPO
     """
 
-    def __init__(self, clip_eps: float = 0.2) -> None:
+    def __init__(self, clip_eps: float = 0.2, sum_actions=False) -> None:
         super().__init__()
         self.clip_eps = clip_eps
+        self.sum_actions = sum_actions
 
     def forward(
         self,
@@ -41,10 +49,17 @@ class PolicyLoss(nn.Module):
         advantages: torch.Tensor,
         action_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        ratio = (log_probs - old_log_probs).exp()
+        delta = log_probs.float() - old_log_probs.float()
+        if action_mask is not None:
+            delta = delta.masked_fill(~action_mask.bool(), 0.)
+        ratio = delta.exp()
         surr1 = ratio * advantages
         surr2 = ratio.clamp(1 - self.clip_eps, 1 + self.clip_eps) * advantages
         loss = -torch.min(surr1, surr2)
+        if self.sum_actions:
+            if action_mask is None:
+                raise ValueError("response mask required for sequence sum")
+            return loss.masked_fill(~action_mask.bool(), 0.).sum(-1).mean()
         loss = masked_mean(loss, action_mask, dim=-1).mean()
         return loss
 

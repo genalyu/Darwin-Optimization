@@ -169,6 +169,7 @@ class MultiAgentWorld(BaseWorld):
                 "prompt": [{"role": "user", "content": agent_data["user"]}],
                 "output": agent_data["assistant"],
                 "tokens": agent_data.get("tokens"),
+                "truncated": agent_data.get("truncated"),
                 "reward": agent_data["reward"],
                 "agent_id": agent_data["agent_id"],
                 "turn_id": agent_data["turn_id"]
@@ -312,7 +313,7 @@ class MultiAgentWorld(BaseWorld):
                 samples_list.append(batch_samples)
 
         elif self.args.agent_workflow in ["multi-agents-debate", "parallel"]:
-            agent_results = [{"prompts": [], "outputs": [], "labels": [], "task_ids": []} for _ in range(self.num_agents)]
+            agent_results = [{"prompts": [], "outputs": [], "labels": [], "task_ids": [], "truncated": []} for _ in range(self.num_agents)]
             # num_problems, num_turns, num_agents
             for problem_id, agent_data in enumerate(all_meta_data):
                 for agent_id, agent in enumerate(agent_data):
@@ -320,6 +321,7 @@ class MultiAgentWorld(BaseWorld):
                     for turn in agent:
                         if args.agent_workflow == "parallel":
                             prompt, output = turn["tokens"]
+                            agent_results[agent_id]["truncated"].append(turn["truncated"])
                             if not prompt or not output:
                                 raise RuntimeError("missing rollout tokens")
                         else:
@@ -345,6 +347,11 @@ class MultiAgentWorld(BaseWorld):
                         pred_labels=labels,
                         tokenizer=agent_tokenizer
                     )
+                    if args.agent_workflow == "parallel":
+                        flags = agent_results[agent_id]["truncated"][i:i+len(task_ids)]
+                        if len(flags)!=len(task_ids) or any(type(v) is not bool for v in flags):
+                            raise ValueError("missing completion flags")
+                        samples.truncated = torch.tensor(flags,dtype=torch.bool)
                     samples.task_ids = task_ids
                     samples_list[agent_id].append(samples)
 

@@ -46,7 +46,7 @@ def survivors(history, populations):
             for key,members in populations.items()}
 
 
-def coefficients(r, variant):
+def coefficients(r, variant, token_counts=None):
     """Question x policy x sample, after collecting every data-parallel shard."""
     r = r.double()
     local = r.mean(-1, keepdim=True)
@@ -58,6 +58,18 @@ def coefficients(r, variant):
 
     if variant in ("A", "B"):
         return scale(modulate(r, variant))
+    if variant in ("reinforce", "reinforce_baseline"):
+        # With gamma=1 and KL in the loss, every valid action receives
+        # its sequence return. Compute the moments before sharding by rank.
+        if token_counts is None or token_counts.shape!=r.shape or (token_counts<0).any():
+            raise ValueError("missing per-response token counts")
+        x = residual if variant == "reinforce_baseline" else r
+        n = token_counts.sum((0,2),keepdim=True)
+        if (n==0).any():
+            raise ValueError("policy has no complete response")
+        mu = (token_counts*x).sum((0,2),keepdim=True)/n
+        var = (token_counts*(x-mu).square()).sum((0,2),keepdim=True)/n
+        return ((x-mu)*var.clamp_min(1e-8).rsqrt()).masked_fill(token_counts==0,0.)
     if variant == "original":
         return scale(residual + correction)
     if variant == "direct":
@@ -113,7 +125,11 @@ def assign(ranks, repeats, agents, variant="original"):
     if not torch.isfinite(r).all():
         raise ValueError("nonfinite reward")
     r = r.reshape(-1, agents, repeats)
-    adv = coefficients(r, variant)
+    counts = None
+    if variant in ("reinforce","reinforce_baseline"):
+        valid = [batch.action_mask.sum(1).masked_fill(batch.truncated,0) for batch in batches]
+        counts = torch.tensor([valid[b][i].item() for b,i in slots]).reshape_as(r)
+    adv = coefficients(r, variant, counts)
     out = [torch.empty_like(s.labels, dtype=torch.float32) for s in batches]
     for (b, i), value in zip(slots, adv.flatten().tolist()):
         out[b][i] = value
@@ -155,7 +171,12 @@ def trajectories(batch, step, rank=0):
         actions = [torch.nn.functional.pad(a.bool(), (len(s)-len(a),0)) for s,a in zip(seqs,batch.action_mask)]
     if not len(seqs)==len(masks)==len(actions)==len(batch.labels)==len(batch.task_ids):
         raise ValueError("incomplete trajectory metadata")
-    for seq, mask, act, score, tid in zip(seqs,masks,actions,batch.labels,batch.task_ids):
+    flags = getattr(batch,"truncated",None)
+    if flags is not None and len(flags)!=len(seqs):
+        raise ValueError("misaligned trajectory flags")
+    for idx,(seq, mask, act, score, tid) in enumerate(zip(seqs,masks,actions,batch.labels,batch.task_ids)):
+        if flags is not None and flags[idx]:
+            continue
         if not act.any() or act[0]:
             raise ValueError("missing prompt or response")
         yield dict(sequences=seq.cpu(), attention_mask=mask.cpu(), action_mask=act.cpu(),

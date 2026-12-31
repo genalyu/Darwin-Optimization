@@ -446,6 +446,9 @@ class ExperienceMaker(ABC):
             "num_actions": num_actions,
         }
 
+        if samples.truncated is not None:
+            info["truncated"] = samples.truncated
+
         # Pass hierarchical advantage metadata
         if samples.task_ids is not None:
             info["task_ids"] = samples.task_ids

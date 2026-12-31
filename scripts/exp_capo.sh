@@ -57,7 +57,7 @@ EVOLVE=True
 case "$VARIANT" in
     A|B) [[ "$MODE" == full ]] || exit 2 ;;
     lite) REPEATS=1; TRAIN_BATCH=32 ;;
-    original|direct|without_l3|local_b|without_l1|local_a|grpo|serial|separate) ;;
+    original|reinforce|reinforce_baseline|direct|without_l3|local_b|without_l1|local_a|grpo|serial|separate) ;;
     *) echo "Invalid estimator"; exit 2 ;;
 esac
 case "$MODE" in

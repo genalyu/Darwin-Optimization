@@ -96,3 +96,4 @@ evolution_mode: full
 schedule_rollouts: 200
 actor_warmup_updates: 10
 actor_scheduler: cosine
+sum_actions: true

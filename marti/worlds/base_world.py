@@ -52,6 +52,7 @@ class Samples:
     info: Optional[List] = None
     task_ids: Optional[List] = None
     CAPO_advantage: Optional[torch.Tensor] = None
+    truncated: Optional[torch.Tensor] = None
 
     @torch.no_grad()
     def to_device(self, device: torch.device) -> None:

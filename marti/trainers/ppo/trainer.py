@@ -13,7 +13,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from marti.models.actor import Actor
-from marti.models.loss import GPTLMLoss, PolicyLoss, ValueLoss
+from marti.models.loss import GPTLMLoss, PolicyLoss, ValueLoss, completion_mask
 
 from marti.models.model_utils import masked_mean
 from marti.helpers.distributed.distributed_sampler import DistributedSampler
@@ -123,7 +123,7 @@ class PPOTrainer(ABC):
         self.rolename = rolename
         self.eos_token_id = eos_token_id
         
-        self.actor_loss_fn = PolicyLoss(eps_clip)
+        self.actor_loss_fn = PolicyLoss(eps_clip, sum_actions=getattr(self.args, "sum_actions", False))
         self.critic_loss_fn = ValueLoss(value_clip)
         self.ptx_loss_fn = GPTLMLoss()
 
@@ -290,21 +290,17 @@ class PPOTrainer(ABC):
             packed_seq_lens=packed_seq_lens,
         )
 
-        if self.args.mask_truncated_completions:
-            if self.eos_token_id is None:
-                raise ValueError("eos_token_id must be set when mask_truncated_completions=True")
-
+        if packed_seq_lens is None:
+            action_mask = experience.action_mask
+            if self.args.mask_truncated_completions:
+                action_mask = completion_mask(action_mask, experience.info.get("truncated"))
+        elif self.args.mask_truncated_completions:
             action_mask = _build_truncation_mask(
-                sequences,
-                packed_seq_lens,
-                num_actions,
-                self.eos_token_id,
-                dtype=torch.bool,  # 或 torch.bool
-            )
+                sequences, packed_seq_lens, num_actions, self.eos_token_id, dtype=torch.bool)
         else:
             action_mask = experience.action_mask
-            assert action_mask.shape == action_log_probs.shape, \
-                "action_mask shape mismatch"
+        if action_mask is not None and action_mask.shape != action_log_probs.shape:
+            raise ValueError("action mask shape mismatch")
 
         # loss function
         actor_loss = self.actor_loss_fn(
@@ -315,7 +311,9 @@ class PPOTrainer(ABC):
         )
 
         if self.args.use_kl_loss:
-            kl_loss = action_log_probs - base_action_log_probs
+            kl_loss = action_log_probs.float() - base_action_log_probs.float()
+            if action_mask is not None:
+                kl_loss = kl_loss.masked_fill(~action_mask.bool(), 0.)
             if self.args.use_kl_estimator_k3:
                 kl_loss = -kl_loss
                 r = kl_loss.exp()

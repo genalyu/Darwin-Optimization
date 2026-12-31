@@ -123,7 +123,10 @@ class MultiAgentParallel(MultiAgentWorkflow):
                 )
 
         all_outputs = sum(ray.get(all_output_refs), [])
-        return [(o.outputs[0].text, list(o.prompt_token_ids), list(o.outputs[0].token_ids))
+        if any(len(o.outputs)!=1 or o.outputs[0].finish_reason not in ("stop","length") for o in all_outputs):
+            raise RuntimeError("invalid rollout termination")
+        return [(o.outputs[0].text, list(o.prompt_token_ids), list(o.outputs[0].token_ids),
+                 o.outputs[0].finish_reason == "length")
                 for o in all_outputs]
 
     # ------------------------------------------------------------------
@@ -157,12 +160,13 @@ class MultiAgentParallel(MultiAgentWorkflow):
                 if len(texts) != num_problems:
                     raise RuntimeError("incomplete rollout")
 
-                for prob_idx, (text, prompt_ids, response_ids) in enumerate(texts):
+                for prob_idx, (text, prompt_ids, response_ids, truncated) in enumerate(texts):
                     self.histories[prob_idx][agent_id] = [
                         {
                             "user": format_problem(problems[prob_idx], tasks[prob_idx]),
                             "assistant": text,
                             "tokens": (prompt_ids, response_ids),
+                            "truncated": truncated,
                             "agent_id": agent_id,
                             "turn_id": 0,
                         }

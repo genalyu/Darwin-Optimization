@@ -480,3 +480,42 @@ class SeedOrderChecks(unittest.TestCase):
                 s.set_epoch(epoch,consumed_samples=64)
                 self.assertEqual(tuple(s),order[64:])
                 self.assertEqual(len(s),1920)
+
+class ActorObjectiveChecks(unittest.TestCase):
+    def test_mask_and_sequence_sum(self):
+        from marti.models.loss import completion_mask,PolicyLoss
+        valid=torch.tensor([[0,0,1],[1,1,1],[0,1,1]],dtype=torch.bool)
+        mask=completion_mask(valid,torch.tensor([False,False,True]))
+        lp=torch.zeros(3,3,requires_grad=True)
+        old=torch.zeros_like(lp).masked_fill(~mask,-1000.)
+        loss=PolicyLoss(sum_actions=True)(lp,old,torch.ones_like(lp),mask)
+        torch.testing.assert_close(loss,torch.tensor(-4/3))
+        loss.backward()
+        torch.testing.assert_close(lp.grad,-mask.float()/3)
+        with self.assertRaises(ValueError):
+            completion_mask(valid,None)
+
+    def test_nonterminal_elite_exclusion(self):
+        sample=NS(packed_seq_lens=None,sequences=torch.tensor([[1,2],[1,3]]),
+                  attention_mask=torch.ones(2,2),action_mask=torch.ones(2,1),
+                  truncated=torch.tensor([True,False]),labels=torch.ones(2),task_ids=[0,0])
+        rows=list(trajectories(sample,1))
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['sequences'].tolist(),[1,3])
+
+    def test_whiten_matches_expanded_tokens(self):
+        from marti.capo import coefficients
+        r=torch.tensor([[[0,1],[1,1]],[[0,0],[0,1]]]).double()
+        counts=torch.tensor([[[1,2],[2,3]],[[0,4],[3,1]]])
+        for variant in ('reinforce','reinforce_baseline'):
+            result=coefficients(r,variant,counts)
+            x=r if variant=='reinforce' else r-r.mean(-1,keepdim=True)
+            for agent in range(2):
+                lengths=counts[:,agent].flatten()
+                expanded=x[:,agent].flatten().repeat_interleave(lengths)
+                expected=(expanded-expanded.mean())/expanded.std(unbiased=False)
+                actual=result[:,agent].flatten().repeat_interleave(lengths)
+                torch.testing.assert_close(actual,expected)
+            self.assertEqual(result[1,0,0],0.)
+        with self.assertRaises(ValueError):
+            coefficients(r,'reinforce',counts*0)

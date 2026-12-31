@@ -652,6 +652,9 @@ class MultiAgentController(BaseController):
     def _compute_CAPO_advantages(self, shards):
         from marti.capo import assign
         variant = getattr(self.args, "capo_variant", "original")
+        if variant in ("reinforce", "reinforce_baseline") and (
+                self.args.gamma != 1 or not self.args.use_kl_loss or not self.args.mask_truncated_completions):
+            raise ValueError("return whitening requires undiscounted rewards, separate KL and completion masking")
         counts = assign(shards, self.args.n_samples_per_prompt, self.num_agents, variant)
         if variant in ("A", "B") and self.evolution is not None:
             if counts.shape != (32,6):
