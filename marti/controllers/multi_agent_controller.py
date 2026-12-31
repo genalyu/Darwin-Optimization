@@ -739,10 +739,9 @@ class MultiAgentController(BaseController):
         """Train all agents in one population sequentially.
 
         Within a population, agents share the same DeepSpeed actor, so training
-        must be serial (load_adapter → train → save_adapter → unload_adapter).
+        must be serial (restore policy and optimizer → train → save both).
         """
         shared_actor = agents[0].actor_model_group
-        world_size = shared_actor.world_size
         logs_dict, perf_stats = {}, {}
 
         for agent in agents:
@@ -750,7 +749,7 @@ class MultiAgentController(BaseController):
                 continue
 
             workers = shared_actor._actor_handlers
-            ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
+            ray.get([w.begin_policy.remote(agent.agent_id, agent.adapter_state) for w in workers])
 
             # Train — use async_fit_actor_model to dispatch to ALL ranks
             # (ZeRO-3 requires all ranks to participate in forward/backward)
@@ -769,7 +768,7 @@ class MultiAgentController(BaseController):
                 if cur_perf is not None:
                     perf_stats.update({f"{agent_id}/{k}": v for k, v in cur_perf.items()})
 
-            agent.adapter_state = ray.get([w.save_adapter.remote() for w in workers])[0]
+            agent.adapter_state = ray.get([w.finish_policy.remote(agent.agent_id) for w in workers])[0]
 
         return logs_dict, perf_stats
 

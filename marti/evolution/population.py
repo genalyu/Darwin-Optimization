@@ -105,6 +105,7 @@ class PopulationManager:
         if getattr(agent, "adapter_state", None) is not None:
             if agent.adapter_state.keys() != model_weights.keys():
                 raise ValueError("incompatible offspring")
+            ray.get([w.reset_policy.remote(agent.agent_id) for w in agent.actor_model_group._actor_handlers])
             agent.adapter_state = {k: v.detach().cpu().clone() for k,v in model_weights.items()}
             return
         if agent.actor_model_group is None:

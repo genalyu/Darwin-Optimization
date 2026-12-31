@@ -171,3 +171,65 @@ class Checks(unittest.TestCase):
         self.assertTrue(verified_code(r,ref))
         self.assertFalse(verified_code(r,dict(ref,gpt_difficulty='easy')))
         self.assertFalse(verified_code(dict(answer=tests+'\nother()'),ref))
+
+    def test_shared_adam_matches_independent(self):
+        from marti.optimizer_slots import PolicySlots
+        def build():
+            p=torch.nn.Parameter(torch.tensor([1.,-2.]))
+            opt=torch.optim.AdamW([p],lr=.013,weight_decay=.03)
+            sched=torch.optim.lr_scheduler.ExponentialLR(opt,.91)
+            return p,opt,sched
+
+        for stage in (1,3):
+            p,opt,sched=build()
+            baseline={k:build() for k in 'abc'}
+            loaded=p.detach().clone()
+            zero=NS(optimizer=opt,refresh_fp32_params=lambda:p.copy_(loaded))
+            setattr(zero,'fp32_partitioned_groups_flat' if stage==3 else 'single_partition_of_fp32_groups',[p])
+            engine=NS(optimizer=zero,micro_steps=0,gradient_accumulation_steps=lambda:2)
+            slots=PolicySlots(engine,sched)
+            for i,k in enumerate('abccabacb'):
+                ref,ropt,rsched=baseline[k]
+                loaded.copy_(ref.detach().bfloat16().float())
+                p.data.fill_(999.)
+                slots.begin(k)
+                torch.testing.assert_close(p,ref,rtol=0,atol=0)
+                for weight,optimizer,scheduler in [(p,opt,sched),(ref,ropt,rsched)]:
+                    optimizer.zero_grad()
+                    weight.grad=torch.tensor([float(i+1),float(ord(k)-98)])
+                    optimizer.step()
+                    scheduler.step()
+                slots.finish(k)
+                torch.testing.assert_close(p,ref,rtol=0,atol=0)
+                self.assertEqual(sched.get_last_lr(),rsched.get_last_lr())
+                for key in ('step','exp_avg','exp_avg_sq'):
+                    torch.testing.assert_close(opt.state[p][key],ropt.state[ref][key],rtol=0,atol=0)
+            slots.reset('a')
+            loaded.fill_(7)
+            slots.begin('a')
+            self.assertEqual(len(opt.state),0)
+            self.assertEqual(p.tolist(),[7.,7.])
+            self.assertEqual(sched.get_last_lr(),baseline['a'][2].get_last_lr())
+            engine.micro_steps=1
+            with self.assertRaises(RuntimeError):
+                slots.finish('a')
+
+    def test_supervision_sharding(self):
+        from marti.optimizer_slots import sft_shard
+        for n in (1,3,10,31,32):
+            for world in (1,2,4):
+                ranks=[list(sft_shard(n,r,world)) for r in range(world)]
+                self.assertEqual(len(set(map(len,ranks))),1)
+                self.assertEqual(sorted(i for rank in ranks for i,w in rank if w),list(range(n)))
+                self.assertAlmostEqual(sum(w for rank in ranks for i,w in rank)/world,1.)
+
+    def test_nonmutating_broadcast(self):
+        from marti.optimizer_slots import merged_weight
+        base=torch.randn(8,8,dtype=torch.bfloat16)
+        original=base.clone()
+        layer=NS(merged=False,disable_adapters=False,active_adapters=['default'],
+                 get_delta_weight=lambda k:torch.full_like(base,.03))
+        for _ in range(100):
+            value=merged_weight(base,layer)
+            self.assertFalse(torch.equal(value,base))
+        self.assertTrue(torch.equal(base,original))

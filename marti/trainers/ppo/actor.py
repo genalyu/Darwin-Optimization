@@ -292,17 +292,20 @@ class ActorPPOTrainer(PPOTrainer):
         model = self.actor.model.module
         is_lora = self._is_lora_model()
 
-        # LoRA: merge adapter into base model for broadcasting
+        from marti.optimizer_slots import merged_weight
+        layers = {}
         if is_lora:
-            model.merge_adapter()
-
-        count, num_params = 0, len(list(model.named_parameters()))
+            layers = {id(m.base_layer.weight): m for m in model.modules()
+                      if hasattr(m, "lora_A") and hasattr(m, "get_delta_weight")}
+            if not layers:
+                raise RuntimeError("missing LoRA projections")
+        params = [(n,p) for n,p in model.named_parameters() if not (is_lora and "lora_" in n)]
 
         def _broadcast_param(param, vllm_name, count, num_params):
             use_ray = getattr(self.args, "vllm_sync_with_ray", False)
             # Fire all vllm engines for broadcast
             if torch.distributed.get_rank() == 0:
-                shape = param.shape if self.args.zero_stage != 3 else param.ds_shape
+                shape = param.shape
                 refs = [
                     engine.update_weight.remote(vllm_name, dtype=param.dtype, shape=shape, empty_cache=count == num_params)
                     for engine in self.vllm_engines
@@ -330,7 +333,7 @@ class ActorPPOTrainer(PPOTrainer):
                 for d in ipc_handle_list:
                     ipc_handles.update(d)
 
-                shape = param.shape if self.strategy.args.zero_stage != 3 else param.ds_shape
+                shape = param.shape
                 refs = [
                     engine.update_weight_cuda_ipc.remote(
                         vllm_name,
@@ -344,28 +347,14 @@ class ActorPPOTrainer(PPOTrainer):
                 ray.get(refs)
             torch_dist_barrier_and_cuda_sync()
 
-        for name, param in model.named_parameters():
-            # LoRA: skip adapter params and base_layer wrappers
-            if is_lora and ('lora_A' in name or 'lora_B' in name):
-                num_params -= 1
-                continue
-
-            count += 1  # empty_cache at last param
-
-            # Translate parameter name for vLLM
-            vllm_name = self._translate_peft_name(name) if is_lora else name
-
-            # For ZeRO-3, allgather sharded parameter and broadcast to all vllm engines by rank 0
-            if not self.use_cuda_ipc:
-                with deepspeed.zero.GatheredParameters([param], enabled=self.args.zero_stage == 3):
-                    _broadcast_param(param, vllm_name, count, num_params)
-            else:
-                with deepspeed.zero.GatheredParameters([param], enabled=self.strategy.args.zero_stage == 3):
-                    _handle_cuda_ipc(param, vllm_name, count, num_params)
-
-        # LoRA: unmerge to restore adapter separation
-        if is_lora:
-            model.unmerge_adapter()
+        broadcast = _handle_cuda_ipc if self.use_cuda_ipc else _broadcast_param
+        for count,(name,param) in enumerate(params,1):
+            layer = layers.get(id(param))
+            gather = [param] if layer is None else list(layer.parameters())
+            with deepspeed.zero.GatheredParameters(gather, enabled=self.strategy.args.zero_stage == 3):
+                value = param if layer is None else merged_weight(param, layer)
+                broadcast(value, self._translate_peft_name(name) if is_lora else name, count, len(params))
+                del value
 
         if cache_reset_refs:
             ray.get(cache_reset_refs)
@@ -628,6 +617,20 @@ class ActorModelRayActor(BasePPORole):
         elif hasattr(self, '_broadcast_to_vllm'):
             self._broadcast_to_vllm()
 
+    def begin_policy(self, aid, weights):
+        from marti.optimizer_slots import PolicySlots
+        if not hasattr(self, "policy_slots"):
+            self.policy_slots = PolicySlots(self.actor.model, self.actor_scheduler)
+        self.load_adapter(weights)
+        self.policy_slots.begin(aid)
+
+    def finish_policy(self, aid):
+        self.policy_slots.finish(aid)
+        return self.save_adapter()
+
+    def reset_policy(self, aid):
+        self.policy_slots.reset(aid)
+
     def load_adapter(self, adapter_state_dict):
         """Load a LoRA adapter's weights into the shared model.
 
@@ -729,75 +732,59 @@ class ActorModelRayActor(BasePPORole):
         if not trajectories:
             return {"status": "no_trajectories"}
 
+        from marti.optimizer_slots import sft_shard
+        engine = self.actor.model
+        zero = engine.optimizer
+        optimizer = zero.optimizer
+        rank = torch.distributed.get_rank()
+        workers = torch.distributed.get_world_size()
+        gas = engine.gradient_accumulation_steps()
+        if engine.micro_steps % gas:
+            raise RuntimeError("SFT cannot start with pending gradients")
         self.actor.train()
         device = torch.cuda.current_device()
-        total_loss = 0.0
-        num_steps = 0
-
-        loss_fn = torch.nn.CrossEntropyLoss(ignore_index=-100)
-
-        for epoch in range(epochs):
-            # Process trajectories in batches
-            for batch_start in range(0, len(trajectories), batch_size):
-                batch_trajectories = trajectories[batch_start:batch_start + batch_size]
-                if not batch_trajectories:
-                    continue
-
-                # Accumulate gradients over the batch
-                batch_loss_sum = 0.0
-                valid_count = 0
-
-                for traj in batch_trajectories:
-                    sequences = traj["sequences"]
-                    if isinstance(sequences, torch.Tensor):
-                        sequences = sequences.unsqueeze(0).to(device)
-                    else:
-                        continue
-
-                    attention_mask = traj.get("attention_mask")
-                    if attention_mask is not None and isinstance(attention_mask, torch.Tensor):
-                        attention_mask = attention_mask.unsqueeze(0).to(device)
-
-                    action_mask = traj.get("action_mask")
-                    if action_mask is not None and isinstance(action_mask, torch.Tensor):
-                        action_mask = action_mask.unsqueeze(0).to(device)
-
-                    label = torch.where(
-                        attention_mask.bool() if attention_mask is not None else torch.ones_like(sequences, dtype=torch.bool),
-                        sequences,
-                        -100,
-                    )
-
-                    if action_mask is not None:
-                        label = label.masked_fill(~action_mask.bool(), -100)
-                    output = self.actor(sequences, attention_mask=attention_mask, return_output=True)
-                    logits = output["logits"] if isinstance(output, dict) else output.logits
-
-                    # Simple cross-entropy loss on the response
-                    shift_logits = logits[..., :-1, :].contiguous()
-                    shift_labels = label[..., 1:].contiguous()
-
-                    loss = loss_fn(
-                        shift_logits.view(-1, shift_logits.size(-1)),
-                        shift_labels.view(-1),
-                    )
-
-                    # Scale loss by loss_scale and normalize by batch size
-                    scaled_loss = loss * loss_scale / len(batch_trajectories)
-                    self.strategy.backward(scaled_loss, self.actor, self.actor_optim)
-
-                    batch_loss_sum += loss.item()
-                    valid_count += 1
-
-                if valid_count > 0:
-                    self.strategy.optimizer_step(self.actor_optim, self.actor, self.actor_scheduler, name="actor")
-                    total_loss += batch_loss_sum / valid_count
-                    num_steps += 1
-
-        avg_loss = total_loss / max(num_steps, 1)
-        return {
-            "sft_loss": avg_loss,
-            "num_steps": num_steps,
-            "sft_weight": sft_weight,
-            "loss_scale": loss_scale,
-        }
+        old_scheduler = engine.lr_scheduler
+        old_lrs = [g["lr"] for g in optimizer.param_groups]
+        before = engine.micro_steps
+        total = torch.zeros((),device=device)
+        steps = 0
+        try:
+            engine.lr_scheduler = None
+            optimizer.state.clear()
+            zero.refresh_fp32_params()
+            for g in optimizer.param_groups:
+                g["lr"] = lr
+            for _ in range(epochs):
+                for start in range(0,len(trajectories),batch_size):
+                    batch = trajectories[start:start+batch_size]
+                    local = list(sft_shard(len(batch),rank,workers))
+                    for pos,(idx,scale) in enumerate(local):
+                        engine.set_gradient_accumulation_boundary(pos == len(local)-1)
+                        row = batch[idx]
+                        ids = row["sequences"][None].to(device)
+                        mask = row["attention_mask"][None].to(device)
+                        targets = row["action_mask"][None].to(device).bool() & mask.bool()
+                        if not targets[:,1:].any():
+                            raise ValueError("empty supervised response")
+                        logits = self.actor(ids,attention_mask=mask,return_output=True)["logits"]
+                        loss = torch.nn.functional.cross_entropy(
+                            logits[0,:-1][targets[0,1:]].float(),ids[0,1:][targets[0,1:]])
+                        if not torch.isfinite(loss):
+                            raise RuntimeError("nonfinite SFT loss")
+                        total += loss.detach()*scale
+                        engine.backward(loss * (scale*loss_scale*sft_weight*gas))
+                        del logits,loss
+                    previous = engine.global_steps
+                    engine.step()
+                    if engine.global_steps != previous+1 or getattr(zero,"overflow",False):
+                        raise RuntimeError("SFT update did not complete")
+                    steps += 1
+            torch.distributed.all_reduce(total)
+            return {"sft_loss":total.item()/(workers*steps),"num_steps":steps}
+        finally:
+            engine.set_gradient_accumulation_boundary(None)
+            engine.micro_steps = before
+            engine.lr_scheduler = old_scheduler
+            for group, old_lr in zip(optimizer.param_groups,old_lrs):
+                group["lr"] = old_lr
+            optimizer.state.clear()
