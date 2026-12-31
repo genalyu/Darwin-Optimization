@@ -65,7 +65,7 @@ def build(out):
         from .training_sources import match_train
     else:
         from training_sources import match_train
-    match_train(out/'raw',train+[r for r in dev if r['task']=='coding'],sources_map)
+    match_train(out/'raw',train+dev,sources_map)
     math=math_index(raw)
     benchmarks={}
     for name in EVAL:
@@ -122,23 +122,41 @@ def build(out):
     for task in pool:
         pool[task]=[r for r in pool[task] if r['id'] not in excluded]
     rank=lambda r:digest(('split-v1:'+r['id']).encode())
+    # Screen within the candidate pool too. Keep the first row by stable
+    # split rank, so a later replacement cannot reintroduce a flagged pair.
+    candidates=sorted([r for group in pool.values() for r in group],key=rank)
+    conflicts=collections.defaultdict(set)
+    for rid,uid,_ in screen(candidates,{r['id']:r for r in candidates}):
+        if rid!=uid:
+            conflicts[rid].add(uid)
+    chosen=set()
+    available=collections.defaultdict(list)
+    for r in candidates:
+        prior=conflicts[r['id']] & chosen
+        if prior:
+            excluded[r['id']]='within_pool:'+min(prior)
+            continue
+        chosen.add(r['id'])
+        available[r['task']].append(r)
     selected=[]
+    reserve={}
     for task,(_,n) in TASKS.items():
-        if len(pool[task])<n:
-            raise ValueError((task,len(pool[task]),collections.Counter(x.split(':')[0] for x in excluded.values())))
-        selected.extend(sorted(pool[task],key=rank)[:n])
+        if len(available[task])<n:
+            raise ValueError((task,len(available[task])))
+        selected.extend(available[task][:n])
+        reserve[task]=iter(available[task][n:])
     selected.sort(key=rank)
-    # Preserve matching dev prompts, replace unmatched or unsupported suites
-    # from the unused screened pool, never from the 600 chosen training items.
-    reserve=sorted(pool['coding'],key=rank)[TASKS['coding'][1]:]
-    unavailable={rid for rid,_,_ in screen(reserve,{r['id']:r for r in selected})}
-    candidates=iter(r for r in reserve if r['id'] not in unavailable)
+    # Keep development data independently verifiable and disjoint from test.
+    tests={f"{name}:{r['source_id']}":r for name,rows in benchmarks.items() for r in rows}
+    overlap={rid for rid,_,_ in screen(dev,tests)}
+    overlap.update(rid for rid,uid,_ in screen(dev,{r['id']:r for r in dev}) if rid>uid)
     replacements={}
     for i,r in enumerate(dev):
-        if r['task']=='coding' and (not r.get('source_id') or invalid(r)):
-            dev[i]=next(candidates)
+        task=r['task']
+        matched=math_match(math,r) if task=='math' else bool(r.get('source_id'))
+        if not matched or invalid(r) or r['id'] in overlap:
+            dev[i]=next(reserve[task])
             replacements[r['id']]=dev[i]['id']
-
     out.mkdir(parents=True,exist_ok=True)
     def save(path,obj):
         data=(json.dumps(obj,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode()

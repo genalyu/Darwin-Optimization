@@ -463,3 +463,20 @@ class RewardRegression(unittest.TestCase):
             run.return_value=NS(returncode=1)
             with self.assertRaises(RuntimeError):
                 verify_coding.verify_code("pass","assert True")
+
+class SeedOrderChecks(unittest.TestCase):
+    def test_no_epoch_seed_collision(self):
+        from marti.helpers.distributed.distributed_sampler import ResumableRandomSampler
+        seen=set()
+        for seed in (42,43,44):
+            s=ResumableRandomSampler(range(2000),32,seed=seed)
+            for epoch in range(4):
+                s.set_epoch(epoch)
+                order=tuple(s)
+                self.assertEqual(len(order),1984)
+                self.assertEqual(len(s),len(order))
+                self.assertNotIn(order,seen)
+                seen.add(order)
+                s.set_epoch(epoch,consumed_samples=64)
+                self.assertEqual(tuple(s),order[64:])
+                self.assertEqual(len(s),1920)

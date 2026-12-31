@@ -172,7 +172,9 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         if self.shuffle:
             # deterministically shuffle based on epoch and seed
             g = torch.Generator()
-            g.manual_seed(self.seed + self.epoch)
+            # Adjacent experimental seeds must not reuse the previous run's next epoch.
+            from marti.capo import stream_seed
+            g.manual_seed(stream_seed(self.seed, self.epoch, "data", "permutation"))
             indices = torch.randperm(len(self.data_source), generator=g).tolist()  # type: ignore[arg-type]
         else:
             indices = list(range(len(self.data_source)))  # type: ignore[arg-type]
@@ -189,7 +191,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         return iter(indices)
 
     def __len__(self):
-        return len(self.data_source) - self.consumed_samples
+        return max(0, min(self.total_size,len(self.data_source)) - self.consumed_samples)
 
     def set_epoch(self, epoch: int, consumed_samples=0):
         self.epoch = epoch

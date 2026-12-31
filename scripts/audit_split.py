@@ -44,7 +44,14 @@ def audit(root):
             raise ValueError(name)
         for r in rows:
             held[f"{name}:{r['source_id']}"]=r
-    for r in train:
+    if Counter(x['task'] for x in dev)!={'math':150,'coding':150,'science':200}:
+        raise ValueError('unexpected dev mixture')
+    combined=train+dev
+    if len({(x['source'],x['source_id']) for x in combined})!=len(combined):
+        raise ValueError('repeated upstream source')
+    if len({body(x) for x in combined})!=len(combined):
+        raise ValueError('repeated normalized question')
+    for r in combined:
         if r['task']=='coding':
             if r['level'] not in ('medium','hard') or r['answer'].strip() in r['prompt'] or 'Your code should pass the following unit tests:' in r['prompt']:
                 raise ValueError(r['id'])
@@ -53,7 +60,12 @@ def audit(root):
             raise ValueError(r['id'])
         if r['task']=='science' and r['category'] not in ('Physics','Chemistry','Biology'):
             raise ValueError(r['id'])
-    return screen(train,held)
+    tests={k:r for k,r in held.items() if 'query' in r}
+    if len(tests)!=sum(COUNTS.values()) or len({' '.join(r['query'].casefold().split()) for r in tests.values()})!=len(tests):
+        raise ValueError("duplicate or missing test prompt")
+    hits=screen(combined,tests)
+    hits.extend((a,b,sim) for a,b,sim in screen(combined,{x['id']:x for x in combined}) if a<b)
+    return hits
 
 
 def screen(train,held):
@@ -77,4 +89,7 @@ def screen(train,held):
 
 if __name__=='__main__':
     import sys
-    print(json.dumps(audit(sys.argv[1])))
+    hits=audit(sys.argv[1])
+    print(json.dumps(hits))
+    if hits:
+        raise SystemExit(1)
