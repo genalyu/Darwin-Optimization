@@ -8,7 +8,7 @@ from typing import Callable, Dict, List
 import deepspeed
 import ray
 import torch
-from transformers.trainer import get_scheduler
+from transformers import get_scheduler
 from datasets import Dataset
 
 from marti.data.prompts_loader import PromptDatasetWithLabel
@@ -794,14 +794,17 @@ class ActorModelRayActor(BasePPORole):
                         targets = row["action_mask"][None].to(device).bool() & mask.bool()
                         if not targets[:,1:].any():
                             raise ValueError("empty supervised response")
-                        logits = self.actor(ids,attention_mask=mask,return_output=True)["logits"]
-                        loss = torch.nn.functional.cross_entropy(
-                            logits[0,:-1][targets[0,1:]].float(),ids[0,1:][targets[0,1:]])
+                        end = int(mask[0].nonzero()[-1].item()) + 1
+                        start = int(targets[0].nonzero()[0].item())
+                        if start < 1 or not targets[0,start:end].all():
+                            raise ValueError("expected a contiguous SFT completion")
+                        logp = self.actor(ids[:,:end], num_actions=end-start, attention_mask=mask[:,:end])
+                        loss = -logp.float().mean()
                         if not torch.isfinite(loss):
                             raise RuntimeError("nonfinite SFT loss")
                         total += loss.detach()*scale
                         engine.backward(loss * (scale*loss_scale*sft_weight*gas))
-                        del logits,loss
+                        del logp,loss
                     previous = engine.global_steps
                     engine.step()
                     if engine.global_steps != previous+1 or getattr(zero,"overflow",False):

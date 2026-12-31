@@ -31,7 +31,9 @@ def check(tied):
         with torch.no_grad():
             expected = base(input_ids=tokens,attention_mask=mask,use_cache=False).logits
         values, output = actor(tokens,num_actions=3,attention_mask=mask,return_output=True)
-        torch.testing.assert_close(output.logits,expected,atol=1e-5,rtol=1e-4)
+        torch.testing.assert_close(output.logits,expected[:,-4:-1],atol=1e-5,rtol=1e-4)
+        ref = expected[:,-4:-1].float().log_softmax(-1).gather(-1,tokens[:,-3:,None]).squeeze(-1)
+        torch.testing.assert_close(values,ref,atol=1e-5,rtol=1e-4)
         (-values.mean()).backward()
         trainable = {k:p for k,p in actor.model.named_parameters() if p.requires_grad}
         assert trainable and all("lora_" in k and "visual" not in k and p.grad is not None

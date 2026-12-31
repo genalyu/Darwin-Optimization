@@ -8,7 +8,7 @@ from peft.tuners.lora import LoraLayer
 from transformers import AutoModelForCausalLM, BitsAndBytesConfig
 from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
-from marti.models.model_utils import log_probs_from_logits, reset_position_ids, process_sequences
+from marti.models.model_utils import action_log_probs as selected_log_probs, log_probs_from_logits, reset_position_ids, process_sequences
 from marti.helpers.ring_attention import convert_ring_attn_params
 
 class Actor(nn.Module):
@@ -38,6 +38,7 @@ class Actor(nn.Module):
     ) -> None:
         super().__init__()
 
+        self.packing_samples = packing_samples
         if isinstance(pretrain_or_model, str):
             attn_implementation = "flash_attention_2" if use_flash_attention_2 else "eager"
 
@@ -106,6 +107,7 @@ class Actor(nn.Module):
             self.packing_samples = packing_samples
         else:
             self.model = pretrain_or_model
+        self.text_only_qwen = getattr(getattr(self.model, "config", None), "model_type", None) == "qwen3_5_text"
 
     @torch.no_grad()
     def generate(self, input_ids: torch.Tensor, **kwargs) -> Union[
@@ -163,6 +165,17 @@ class Actor(nn.Module):
                 # reset the positions for packed samples
                 position_ids = reset_position_ids(attention_mask)
         position_ids.masked_fill_(attention_mask == 0, 1)
+
+        if self.text_only_qwen and not self.packing_samples and num_actions is not None:
+            if not 0 < num_actions < sequences.size(1):
+                raise ValueError("invalid action length")
+            # Position t-1 predicts token t. Do not project prompt positions.
+            positions = torch.arange(sequences.size(1)-num_actions-1, sequences.size(1)-1,
+                                     device=sequences.device)
+            output = self.model(sequences, attention_mask=attention_mask, position_ids=position_ids,
+                                logits_to_keep=positions, use_cache=False)
+            scores = selected_log_probs(output["logits"], sequences[:, -num_actions:])
+            return (scores, output) if return_output else scores
 
         output = self.model(sequences, attention_mask=attention_mask, position_ids=position_ids)
 

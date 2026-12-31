@@ -149,3 +149,22 @@ def unpacking_samples(values: torch.Tensor, packed_seqlens: list[int]):
         unpacked_values.append(values[offset : offset + seqlen])
         offset += seqlen
     return unpacked_values
+
+
+def action_log_probs(logits, labels, chunk=128):
+    """Accumulate selected token log-probabilities in FP32 without a full FP32 vocabulary buffer."""
+    from torch.utils.checkpoint import checkpoint
+    if logits.shape[:2] != labels.shape or not labels.numel() or chunk<1:
+        raise ValueError("unaligned action logits")
+    def selected(x,y):
+        return -F.cross_entropy(x.float(), y, reduction="none")
+    rows=[]
+    for x,y in zip(logits,labels):
+        pieces=[]
+        for block,ids in zip(x.split(chunk),y.split(chunk)):
+            if torch.is_grad_enabled() and block.requires_grad:
+                pieces.append(checkpoint(selected,block,ids,use_reentrant=False,preserve_rng_state=False))
+            else:
+                pieces.append(selected(block,ids))
+        rows.append(torch.cat(pieces))
+    return torch.stack(rows)

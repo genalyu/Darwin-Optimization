@@ -519,3 +519,15 @@ class ActorObjectiveChecks(unittest.TestCase):
             self.assertEqual(result[1,0,0],0.)
         with self.assertRaises(ValueError):
             coefficients(r,'reinforce',counts*0)
+
+    def test_chunked_action_logprobs(self):
+        from marti.models.model_utils import action_log_probs
+        x=torch.randn(2,7,23,requires_grad=True)
+        y=torch.randint(23,(2,7))
+        got=action_log_probs(x,y,chunk=3)
+        expected=x.log_softmax(-1).gather(-1,y[...,None]).squeeze(-1)
+        torch.testing.assert_close(got,expected)
+        w=torch.randn_like(got)
+        torch.testing.assert_close(torch.autograd.grad(got,x,w)[0],torch.autograd.grad(expected,x,w)[0])
+        with torch.no_grad():
+            torch.testing.assert_close(action_log_probs(x,y,chunk=1),expected)
