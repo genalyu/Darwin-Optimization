@@ -70,6 +70,8 @@ class Agent:
             # Use ckpt_path for checkpoint storage
             ckpt_base = getattr(self.agent_config, 'ckpt_path', self.agent_config.save_path)
             save_path = os.path.join(ckpt_base, folder, self.agent_id)
+            if self.adapter_state is not None:
+                ray.get([w.load_adapter.remote(self.adapter_state) for w in self.actor_model_group._actor_handlers])
             ray.get(self.actor_model_group.async_save_model(save_path))
             if self.agent_config.critic_pretrain and self.agent_config.save_value_network:
                 ray.get(self.critic_model_group.async_save_model(save_path))

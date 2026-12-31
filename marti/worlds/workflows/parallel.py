@@ -29,6 +29,10 @@ _TASK_TEMPLATES = {
 _DEFAULT_TEMPLATE = "{problem}\n\nPlease reason step by step and provide your final answer."
 
 
+def format_problem(problem, task):
+    return _TASK_TEMPLATES[task].format(problem=problem)
+
+
 class MultiAgentParallel(MultiAgentWorkflow):
     """
     Pure-parallel workflow for CAPO.
@@ -82,24 +86,21 @@ class MultiAgentParallel(MultiAgentWorkflow):
         tasks: List[str],
         agent,
         agent_id: int,
-    ) -> List[str]:
+    ) -> list:
         """One agent generates responses for all problems."""
         tokenizer = agent["tokenizer"]
         llms = agent["llms"]
         thinking_mode = agent.get("is_reasoning_model", False)
 
         # Format problem with the task-appropriate template.
-        formatted = []
-        for problem, task in zip(problems, tasks):
-            template = _TASK_TEMPLATES.get(task, _DEFAULT_TEMPLATE)
-            formatted.append(template.format(problem=problem))
+        formatted = [format_problem(problem, task) for problem, task in zip(problems, tasks)]
 
         # Apply chat template for the agent's tokenizer.
         chat_prompts = [
             tokenizer.apply_chat_template(
                 [{"role": "user", "content": p}],
                 tokenize=False,
-                add_generation_prompt=True,
+                add_generation_prompt=True, enable_thinking=thinking_mode,
             )
             for p in formatted
         ]
@@ -109,20 +110,14 @@ class MultiAgentParallel(MultiAgentWorkflow):
         per_engine_batch = (len(chat_prompts) + len(llms) - 1) // len(llms)
         for i, llm in enumerate(llms):
             chunk = chat_prompts[i * per_engine_batch : (i + 1) * per_engine_batch]
-            if thinking_mode:
-                chunk = [p + "<think>" for p in chunk]
             if chunk:
                 all_output_refs.append(
                     llm.generate.remote(chunk, sampling_params=self.sampling_params)
                 )
 
         all_outputs = sum(ray.get(all_output_refs), [])
-        all_texts = [o.outputs[0].text for o in all_outputs]
-
-        if thinking_mode:
-            all_texts = ["<think>" + t for t in all_texts]
-
-        return all_texts
+        return [(o.outputs[0].text, list(o.prompt_token_ids), list(o.outputs[0].token_ids))
+                for o in all_outputs]
 
     # ------------------------------------------------------------------
     # Main entry
@@ -151,21 +146,16 @@ class MultiAgentParallel(MultiAgentWorkflow):
             }
             for future in concurrent.futures.as_completed(future_to_agent_id):
                 agent_id = future_to_agent_id[future]
-                try:
-                    texts = future.result()
-                except Exception as exc:
-                    print(f"[MultiAgentParallel] agent {agent_id} failed: {exc}")
-                    texts = [""] * num_problems
+                texts = future.result()
+                if len(texts) != num_problems:
+                    raise RuntimeError("incomplete rollout")
 
-                assert len(texts) == num_problems, (
-                    f"Agent {agent_id} returned {len(texts)} texts, expected {num_problems}"
-                )
-
-                for prob_idx, text in enumerate(texts):
+                for prob_idx, (text, prompt_ids, response_ids) in enumerate(texts):
                     self.histories[prob_idx][agent_id] = [
                         {
-                            "user": problems[prob_idx],
+                            "user": format_problem(problems[prob_idx], tasks[prob_idx]),
                             "assistant": text,
+                            "tokens": (prompt_ids, response_ids),
                             "agent_id": agent_id,
                             "turn_id": 0,
                         }

@@ -85,7 +85,7 @@ def train(cfg: DictConfig):
 
     _rationalize_config(cfg)
     _validate_config(cfg)
-    print(OmegaConf.to_yaml(cfg))
+    print("Configuration validated")
     
     # configure strategy
     strategy = get_strategy(cfg)

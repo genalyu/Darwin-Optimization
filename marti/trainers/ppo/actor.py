@@ -643,12 +643,17 @@ class ActorModelRayActor(BasePPORole):
         model = self.actor.model.module
         if hasattr(model, 'peft_config'):
             from peft import set_peft_model_state_dict
-            # PEFT expects state dict without 'base_model.model.' prefix
-            clean_dict = {}
-            for k, v in adapter_state_dict.items():
-                clean_key = k.replace('base_model.model.', '', 1) if k.startswith('base_model.model.') else k
-                clean_dict[clean_key] = v
-            set_peft_model_state_dict(model, clean_dict)
+            params = [p for p in model.parameters() if p.requires_grad]
+            with deepspeed.zero.GatheredParameters(params, modifier_rank=0,
+                    enabled=self.strategy.args.zero_stage == 3):
+                from peft import get_peft_model_state_dict
+                expected = get_peft_model_state_dict(model, save_embedding_layers=False)
+                if expected.keys() != adapter_state_dict.keys():
+                    raise ValueError("adapter keys do not match")
+                set_peft_model_state_dict(model, adapter_state_dict)
+                loaded = get_peft_model_state_dict(model, save_embedding_layers=False)
+                if any(not torch.equal(v, adapter_state_dict[k].to(v)) for k,v in loaded.items()):
+                    raise RuntimeError("adapter roundtrip mismatch")
         else:
             # No LoRA: replace full model weights (slow, for non-LoRA shared mode)
             self.load_state_dict(adapter_state_dict)
@@ -662,9 +667,12 @@ class ActorModelRayActor(BasePPORole):
         model = self.actor.model.module
         if hasattr(model, 'peft_config'):
             from peft import get_peft_model_state_dict
-            state_dict = get_peft_model_state_dict(model)
-            # Move to CPU for storage
-            return {k: v.cpu() for k, v in state_dict.items()}
+            params = [p for p in model.parameters() if p.requires_grad]
+            with deepspeed.zero.GatheredParameters(params, enabled=self.strategy.args.zero_stage == 3):
+                state = get_peft_model_state_dict(model, save_embedding_layers=False)
+                if not state or any(v.numel()==0 for v in state.values()):
+                    raise RuntimeError("empty adapter")
+                return {k: v.detach().cpu().clone() for k,v in state.items()}
         else:
             # No LoRA: save full model weights
             return self.get_state_dict()
@@ -760,6 +768,8 @@ class ActorModelRayActor(BasePPORole):
                         -100,
                     )
 
+                    if action_mask is not None:
+                        label = label.masked_fill(~action_mask.bool(), -100)
                     output = self.actor(sequences, attention_mask=attention_mask, return_output=True)
                     logits = output["logits"] if isinstance(output, dict) else output.logits
 

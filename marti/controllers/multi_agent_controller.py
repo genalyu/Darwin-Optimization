@@ -1,3 +1,4 @@
+from marti.capo import population_layout, trajectories, shard_batches
 import ray
 import torch
 import numpy as np
@@ -393,6 +394,7 @@ class MultiAgentController(BaseController):
             "max_new_tokens": first_config.generate_max_len,
             "max_length": first_config.max_len,
             "temperature": first_config.temperature,
+            "eval_temperature": first_config.eval_temperature,
             "top_p": first_config.top_p,
             "pad_token_id": tokenizer.pad_token_id,
             "eos_token_id": tokenizer.eos_token_id,
@@ -465,17 +467,7 @@ class MultiAgentController(BaseController):
         )
         ray.get(refs)
 
-        # 7. Save base model state for non-LoRA agents
-        # In non-LoRA mode, each agent needs to restore base weights before training
-        # (since unload_adapter is a no-op for full models).
-        # In LoRA mode, adapter_state=None is correct (adapter starts at zero).
-        is_lora = getattr(first_config, 'lora_rank', 0) > 0
-        base_model_state = None
-        if not is_lora:
-            base_model_state = ray.get(
-                actor_model._actor_handlers[0].save_adapter.remote())
-            print(f"[Population {pop_id}] Saved base model state for non-LoRA swap "
-                  f"({len(base_model_state)} params)")
+        base_model_state = ray.get([w.save_adapter.remote() for w in actor_model._actor_handlers])[0]
 
         # 8. Create lightweight Agent objects (one per agent, sharing engines)
         agents = []
@@ -494,7 +486,7 @@ class MultiAgentController(BaseController):
                 generate_kwargs=generate_kwargs,
                 is_reasoning_model=agent_config.is_reasoning_model,
                 population_id=pop_id,
-                adapter_state=base_model_state,   # non-LoRA: base weights; LoRA: None
+                adapter_state=base_model_state,
             )
             agents.append(agent)
 
@@ -504,22 +496,13 @@ class MultiAgentController(BaseController):
 
     def _init_populations_shared(self):
         """Initialize all agents using per-population shared engines."""
-        # Group agent configs by pretrain path
-        populations = {}  # {pretrain: [(agent_id, agent_config), ...]}
-        for agent_id, agent_config in self.agent_configs:
-            # Fill defaults first so pretrain is available
+        for _, config in self.agent_configs:
             for key, value in self.args.default_agent.items():
-                if key not in agent_config:
-                    agent_config[key] = value
-            pretrain = agent_config.pretrain
-            if pretrain not in populations:
-                populations[pretrain] = []
-            populations[pretrain].append((agent_id, agent_config))
-
-        # Create shared engines per population
+                if key not in config:
+                    config[key] = value
         all_agents = []
-        for pop_idx, (pretrain, configs) in enumerate(populations.items()):
-            pop_id = f"pop_{pop_idx}"
+        for pop_id, configs in population_layout(self.agent_configs).items():
+            pretrain = configs[0][1].pretrain
             agents = self._init_population(pop_id, pretrain, configs, self.args)
             all_agents.extend(agents)
 
@@ -596,12 +579,9 @@ class MultiAgentController(BaseController):
 
         # Compute CAPO advantages (three-level hierarchical normalization)
         if self.args.advantage_estimator == "CAPO":
-            for rank in range(world_size):
-                if self.credit_model is None or steps <= self.args.warmup_steps_for_credit:
-                    shared_data = all_results[rank]
-                else:
-                    shared_data = all_results_with_rewards[rank]
-                self._compute_CAPO_advantages(shared_data)
+            shards = (all_results if self.credit_model is None or steps <= self.args.warmup_steps_for_credit
+                      else all_results_with_rewards)
+            self._compute_CAPO_advantages(shards)
 
         # Create samples for each agent from samples.info
         for rank in range(world_size):
@@ -635,30 +615,11 @@ class MultiAgentController(BaseController):
 
                     sharded_data_refs[agent_id][rank] = ray.put(rank_data)
 
-        # Record experiences for evolution SFT trajectory collection
-        # Collect per-agent samples with rewards before they go into Ray
-        if getattr(self.args, "evolution_enabled", False):
-            try:
-                experiences = []
-                for rank in range(world_size):
-                    if self.credit_model is None or steps <= self.args.warmup_steps_for_credit:
-                        shared_data = all_results[rank]
-                    else:
-                        shared_data = all_results_with_rewards[rank]
-                    if isinstance(shared_data, list) and len(shared_data) > 0 and isinstance(shared_data[0], list):
-                        for agent_id in range(min(self.num_agents, len(shared_data))):
-                            for samples in shared_data[agent_id]:
-                                if isinstance(samples, Samples) and samples.labels is not None:
-                                    experiences.append({
-                                        "sequences": samples.sequences,
-                                        "attention_mask": samples.attention_mask,
-                                        "action_mask": samples.action_mask,
-                                        "info": {"reward": samples.labels},
-                                    })
-                self._last_experiences = experiences
-            except Exception as e:
-                print(f"[Warning] Failed to record experiences: {e}")
-                self._last_experiences = []
+        if self.evolution is not None:
+            shards = all_results if self.credit_model is None or steps <= self.args.warmup_steps_for_credit else all_results_with_rewards
+            self._last_experiences = [row for rank, shard in enumerate(shards)
+                                      for batches in shard for batch in batches
+                                      for row in trajectories(batch, steps, rank)]
 
         return sharded_data_refs, None, credit_status
 
@@ -688,145 +649,9 @@ class MultiAgentController(BaseController):
             for agent in self.agent_list:
                 batch_vllm_engine_call(agent.vllm_engines, command)
 
-    def _compute_CAPO_advantages(self, shared_data):
-        """
-        Compute CAPO three-level hierarchical advantages.
-
-        L3: adv3 = (r - mean(r)) / std(r)
-            Scope: same (task, agent) group of k responses
-        L2: adv2 = (adv3 - mean(adv3)) / std(adv3)
-            Scope: same task, all agents' all responses
-        L1: adv1 = (adv2 - mean(adv2)) / std(adv2)
-            Scope: same agents,all task, all responses
-
-        Special cases (skip normalization when scope has only 1 element):
-          k=1 (1 response per group): adv3 = r
-          n=1 (1 agent):              adv2 = adv3
-          m=1 (1 task):               adv1 = adv2
-
-        Stores final adv1 in samples.CAPO_advantage for each sample.
-        """
-        import torch
-
-        if not isinstance(shared_data, list) or len(shared_data) == 0:
-            return
-        if not isinstance(shared_data[0], list):
-            return
-
-        n_agents = len(shared_data)
-        device = "cpu"
-
-        # --- Collect all rewards and task_ids per agent ---
-        agent_rewards = []
-        agent_task_ids = []
-        all_tasks_set = set()
-
-        for a in range(n_agents):
-            rewards = []
-            task_ids = []
-            for samples in shared_data[a]:
-                if isinstance(samples, Samples):
-                    if samples.labels is not None:
-                        rewards.append(samples.labels)
-                    if samples.task_ids is not None:
-                        task_ids.extend(samples.task_ids)
-
-            if rewards:
-                agent_rewards.append(torch.cat(rewards).to(device))
-            else:
-                agent_rewards.append(torch.tensor([], device=device))
-            agent_task_ids.append(task_ids)
-            all_tasks_set.update(task_ids)
-
-        if not all_tasks_set:
-            return
-
-        all_tasks = sorted(all_tasks_set)
-
-        # === L3: within (task, agent) group normalization ===
-        # adv3 = (r - mean(r)) / std(r)
-        # Special case: k=1 → adv3 = r (no normalization possible)
-        adv3_list = []  # adv3_list[a] = tensor of shape (n_samples_for_agent_a,)
-
-        for a in range(n_agents):
-            rewards = agent_rewards[a]
-            if rewards.numel() == 0:
-                adv3_list.append(torch.tensor([], device=device))
-                continue
-
-            task_ids = torch.tensor(agent_task_ids[a], device=device)
-            adv3 = torch.zeros_like(rewards, dtype=torch.float32)
-
-            for tid in all_tasks:
-                mask = (task_ids == tid)
-                if mask.sum() == 0:
-                    continue
-                group = rewards[mask].float()
-
-                if group.numel() == 1:
-                    # k=1: no group comparison possible
-                    adv3[mask] = group
-                else:
-                    g_mean = group.mean()
-                    g_std = group.std()
-                    if g_std > 1e-8:
-                        adv3[mask] = (group - g_mean) / g_std
-                    else:
-                        adv3[mask] = group - g_mean
-
-            adv3_list.append(adv3)
-
-        # === L2: per-task, across all agents ===
-        # adv2 = (adv3 - mean(adv3)) / std(adv3)
-        # Special case: n=1 (1 agent) → adv2 = adv3
-        if n_agents == 1:
-            adv2_list = [adv3.clone() for adv3 in adv3_list]
-        else:
-            adv2_list = [adv3.clone() for adv3 in adv3_list]
-
-            for tid in all_tasks:
-                # Gather all agents' adv3 for this task
-                indices = []
-                values = []
-                for a in range(n_agents):
-                    if adv3_list[a].numel() == 0:
-                        continue
-                    task_ids_a = torch.tensor(agent_task_ids[a], device=device)
-                    mask = (task_ids_a == tid)
-                    if mask.sum() > 0:
-                        idx = torch.where(mask)[0]
-                        indices.append((a, idx))
-                        values.append(adv3_list[a][idx])
-
-                if not values:
-                    continue
-
-                all_vals = torch.cat(values)
-                t_mean = all_vals.mean()
-                t_std = all_vals.std()
-
-                for a, idx in indices:
-                    if t_std > 1e-8:
-                        adv2_list[a][idx] = (adv3_list[a][idx] - t_mean) / t_std
-                    else:
-                        adv2_list[a][idx] = adv3_list[a][idx] - t_mean
-
-        # === L1 removed ===
-        # Global normalization is handled by replay_buffer.normalize()
-        # which uses all_reduce for cross-rank consistency.
-        adv1_list = adv2_list
-
-        # --- Store final advantages in samples ---
-        for a in range(n_agents):
-            if adv1_list[a].numel() == 0:
-                continue
-            offset = 0
-            for samples in shared_data[a]:
-                if isinstance(samples, Samples):
-                    n = samples.labels.shape[0] if samples.labels is not None else 0
-                    if n > 0 and offset + n <= adv1_list[a].numel():
-                        samples.CAPO_advantage = adv1_list[a][offset:offset + n]
-                        offset += n
+    def _compute_CAPO_advantages(self, shards):
+        from marti.capo import assign
+        assign(shards, self.args.n_samples_per_prompt, self.num_agents)
 
     def compute_average_rewards(self, all_samples):
         all_rewards = []
@@ -894,27 +719,14 @@ class MultiAgentController(BaseController):
         results = {}
 
         for agent in agents:
-            # Batch: load_adapter + broadcast (reduce GIL contention)
-            pending_refs = []
-            
-            if agent.adapter_state is not None:
-                pending_refs.append(
-                    shared_actor._actor_handlers[0].load_adapter.remote(agent.adapter_state)
-                )
-            pending_refs.append(
-                shared_actor._actor_handlers[0].broadcast_to_vllm.remote()
-            )
-            # Wait for both operations
-            ray.get(pending_refs)
+            workers = shared_actor._actor_handlers
+            ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
+            ray.get([w.broadcast_to_vllm.remote() for w in workers])
 
             # Generate samples for this agent only
             agent_data = self._generate_for_single_agent(
                 agent, rand_prompts, steps)
             results[agent.agent_id] = agent_data
-
-            # Unload adapter (reset to clean base)
-            refs = shared_actor._actor_handlers[0].unload_adapter.remote()
-            ray.get(refs)
 
         return results
 
@@ -932,17 +744,12 @@ class MultiAgentController(BaseController):
             if not agent.agent_config.is_tuning:
                 continue
 
-            # Load adapter
-            if agent.adapter_state is not None:
-                refs = shared_actor._actor_handlers[0].load_adapter.remote(
-                    agent.adapter_state)
-                ray.get(refs)
+            workers = shared_actor._actor_handlers
+            ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
 
             # Train — use async_fit_actor_model to dispatch to ALL ranks
             # (ZeRO-3 requires all ranks to participate in forward/backward)
-            data_ref = shared_data_refs[agent.agent_id]
-            # Replicate the same data ref for all ranks (they share the same data)
-            per_rank_refs = [data_ref] * world_size
+            per_rank_refs = shared_data_refs[agent.agent_id]
             train_refs = shared_actor.async_fit_actor_model(steps, per_rank_refs, sft_dataset)
             results = ray.get(train_refs)
             results = [r for r in results if r["is_rank_0"]]
@@ -957,13 +764,7 @@ class MultiAgentController(BaseController):
                 if cur_perf is not None:
                     perf_stats.update({f"{agent_id}/{k}": v for k, v in cur_perf.items()})
 
-            # Save updated adapter
-            refs = shared_actor._actor_handlers[0].save_adapter.remote()
-            agent.adapter_state = ray.get(refs)
-
-            # Unload adapter
-            refs = shared_actor._actor_handlers[0].unload_adapter.remote()
-            ray.get(refs)
+            agent.adapter_state = ray.get([w.save_adapter.remote() for w in workers])[0]
 
         return logs_dict, perf_stats
 
@@ -1006,12 +807,17 @@ class MultiAgentController(BaseController):
                 shared_data.append(result)
 
         if self.args.advantage_estimator == "CAPO":
-            self._compute_CAPO_advantages(shared_data)
+            self._compute_CAPO_advantages([shared_data])
+
+        if self.evolution is not None:
+            self._last_experiences = [row for batches in shared_data for batch in batches
+                                      for row in trajectories(batch, steps)]
 
         # Restructure back to per-agent data
         per_agent_data = {}
         for i, agent_id in enumerate(agent_ids):
-            per_agent_data[agent_id] = ray.put(shared_data[i])
+            width = next(a.actor_model_group.world_size for a in self.agent_list if a.agent_id == agent_id)
+            per_agent_data[agent_id] = [ray.put(part) for part in shard_batches(shared_data[i], width)]
 
         # Phase 3: Train — parallel across populations,
         # sequential within each population (shared DeepSpeed actor)
@@ -1026,12 +832,46 @@ class MultiAgentController(BaseController):
                 logs_dict.update(pop_logs)
                 perf_stats.update(pop_perf)
 
+        for aid, batches in zip(agent_ids, shared_data):
+            logs_dict[f"{aid}/reward"] = torch.cat([b.labels for b in batches]).float().mean().item()
+
         # Release ObjectRefs so Ray GC can reclaim object store memory
         del per_agent_data
         del all_agent_results
         del shared_data
 
         return [logs_dict, perf_stats]
+
+    def evaluate_samples(self, steps, eval_dataset, task="default"):
+        if not self.args.shared_deepspeed_engines or self.args.agent_workflow != "parallel":
+            return super().evaluate_samples(steps, eval_dataset, task)
+        from pathlib import Path
+        import json
+        from marti.scoring import six_scores
+        inputs = eval_dataset.get_all_prompts()
+        if getattr(self.args, "rollout_limit", 200) <= 2:
+            inputs = inputs[:8]
+        prompts = self.list_of_dicts_to_dict_of_lists(inputs)
+        output = Path(self.args.save_path) / "evaluation" / f"step-{steps}"
+        output.mkdir(exist_ok=True, parents=True)
+        columns = []
+        for agent in self.agent_list:
+            workers = agent.actor_model_group._actor_handlers
+            ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
+            ray.get([w.broadcast_to_vllm.remote() for w in workers])
+            world = MultiAgentWorld(strategy=self.strategy, agents=[agent.get_metadata()])
+            rows = world.evaluate_samples(prompts)["metadata"]
+            if [r["indice"] for r in rows] != [str(item["indice"]) for item in inputs]:
+                raise ValueError("evaluation order mismatch")
+            columns.append([r["score"] for r in rows])
+            (output / f"{task}-{agent.agent_id}.json").write_text(json.dumps(rows))
+        by_question = list(zip(*columns))
+        if len(columns) == 6:
+            metrics = six_scores(by_question)
+        else:
+            metrics = {"mean1": sum(map(sum, by_question))/(len(columns)*len(inputs))}
+        (output / f"{task}-metrics.json").write_text(json.dumps(metrics))
+        return metrics["mean1"]
 
     def _rotate_checkpoints(self, save_path, max_num):
         """Keep only the latest max_num checkpoint folders, delete older ones."""
@@ -1153,30 +993,9 @@ class MultiAgentController(BaseController):
         return shared_data_refs
 
     def _build_populations_config(self):
-        """
-        Build populations config from agent configs.
-
-        Groups agents by their pretrain model path to form populations.
-        Returns: {pop_name: {"base_model": path, "agents_per_population": b}}
-        """
-        populations_config = {}
-        pretrain_to_pop = {}
-
-        for agent_id, agent_config in self.agent_configs:
-            pretrain = getattr(agent_config, "pretrain", "unknown")
-
-            if pretrain not in pretrain_to_pop:
-                pop_name = f"pop_{len(pretrain_to_pop)}"
-                pretrain_to_pop[pretrain] = pop_name
-                populations_config[pop_name] = {
-                    "base_model": pretrain,
-                    "agents_per_population": 0,
-                }
-
-            pop_name = pretrain_to_pop[pretrain]
-            populations_config[pop_name]["agents_per_population"] += 1
-
-        return populations_config
+        return {name: {"base_model": members[0][1].pretrain,
+                       "agents_per_population": len(members)}
+                for name, members in population_layout(self.agent_configs).items()}
 
     def fit(self, consumed_samples=0, num_update_steps_per_episodes=1):
         """
@@ -1219,6 +1038,8 @@ class MultiAgentController(BaseController):
             )
 
             for rand_prompts in self.prompts_dataloader:
+                if steps > getattr(args, "rollout_limit", float("inf")):
+                    break
                 step_result = self.step(rand_prompts, episode, steps, pbar)
                 if step_result is None:
                     continue
@@ -1261,6 +1082,8 @@ class MultiAgentController(BaseController):
                 pbar.set_postfix(logs_dict)
                 pbar.update()
                 steps = steps + 1
+            if steps > getattr(args, "rollout_limit", float("inf")):
+                break
 
         if self._wandb is not None:
             self._wandb.finish()

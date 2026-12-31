@@ -1,68 +1,38 @@
-#!/bin/bash
-# =============================================================
-# Experiment 1: CAPO + Co-Evolution (Full Darwin Optimization)
-# Three-level hierarchical advantage + evolution
-# Usage: bash scripts/exp_capo.sh [extra_overrides]
-# =============================================================
-set +x
-
-EXTRA_OVERRIDES="$@"
-
-# Clean up old Ray working_dir packages to free disk space
-if [ -d "/tmp/ray/session_latest/runtime_resources" ]; then
-    echo "Cleaning old working_dir packages..."
-    find /tmp/ray/session_latest/runtime_resources -name "*.tar.gz" -mtime +1 -delete 2>/dev/null || true
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PYTHONPATH="$PWD:${PYTHONPATH:-}" WANDB_MODE=disabled
+: "${MODEL_DIR:?Set local Qwen3.5 model directory}" "${RUN_DIR:?Set a unique output directory}"
+DATA_DIR="${DATA_DIR:-$PWD/datasets/rebuilt-v1}"
+SEED="${SEED:-42}"
+case "$SEED" in 42|43|44) ;; *) exit 2 ;; esac
+test -f "$MODEL_DIR/config.json"
+python3 - "$MODEL_DIR" <<'PYMODEL'
+import json,sys
+from pathlib import Path
+cfg=json.loads((Path(sys.argv[1])/'config.json').read_text())
+if cfg['model_type'] not in ('qwen3_5','qwen3_5_text'):
+    raise ValueError('unexpected architecture')
+PYMODEL
+STATUS=$(python3 scripts/check_split.py "$DATA_DIR")
+LIMIT=200
+if [[ "$STATUS" != verified ]]; then
+    [[ "${SMOKE_ONLY:-0}" == 1 ]] || { echo "Unverified inputs: smoke tests only"; exit 2; }
 fi
-
-# Start Ray with large object store to avoid spilling to disk.
-# Object store uses mmap (sparse allocation), so virtual size != actual disk usage.
-# Only the data actually written consumes physical memory/disk.
-RAY_OBJECT_STORE_MEMORY=$((60 * 1024 * 1024 * 1024))
-ray start --head \
-    --port=6379 \
-    --dashboard-host=0.0.0.0 \
-    --dashboard-port=8265 \
-    --include-dashboard=true \
-    --object-store-memory=${RAY_OBJECT_STORE_MEMORY}
-
-ROOT_DIR=$(pwd)
-DATE=$(date +%m%d)
-TIME=$(date +%H%M%S)
-EXPERIMENT="${DATE}-${TIME}-CAPO"
-
-# mkdir -p "${ROOT_DIR}/saves/${EXPERIMENT}"
-mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}"
-mkdir -p "/root/autodl-tmp/saves/${EXPERIMENT}/save"
-PROMPT_DATA="json@${ROOT_DIR}/datasets/blended"
-SAVE_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/save"
-CKPT_PATH="${SAVE_PATH}/ckpt"
-LOG_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/run.log"
-
-PRETRAIN_POP_A="/root/autodl-tmp/models/qwen2.5_3b"
-PRETRAIN_POP_B="/root/autodl-tmp/models/llama3.2_3b"
-
-WANDB_MODE="disabled"
-WANDB_KEY=""
-WANDB_PATH="/root/autodl-tmp/saves/${EXPERIMENT}"
-PROMPT_MAX_LEN=4096
+if [[ "${SMOKE_ONLY:-0}" == 1 ]]; then LIMIT=2; fi
+python3 -c 'from marti.verifiers.verify_coding import sandbox; sandbox()'
+NUM_GPUS=$(python3 -c 'import torch; print(torch.cuda.device_count())')
+case "$NUM_GPUS" in 2|4|8) ;; *) echo "Need 2, 4 or 8 visible GPUs"; exit 2 ;; esac
+GPU_PER_POPULATION=$((NUM_GPUS / 2))
+mkdir -p "$RUN_DIR"
+SAVE_PATH="$RUN_DIR/save"
+CKPT_PATH="$SAVE_PATH/ckpt"
+LOG_PATH="$RUN_DIR/run.log"
+PROMPT_DATA="json@$DATA_DIR/blended"
+PRETRAIN_POP_A="$MODEL_DIR"
+PROMPT_MAX_LEN=28672
 GENERATE_MAX_LEN=4096
-
-export PYTORCH_NVML_BASED_CUDA_CHECK=1
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
-# export VLLM_ENABLE_V1_MULTIPROCESSING=1
-export VLLM_USE_V1=0
-# export HYDRA_FULL_ERROR=1
-# export CUDA_LAUNCH_BLOCKING=1
-export NCCL_DEBUG=WARN
-
-# GPUs visible to this experiment. Adjust if you want a subset of the machine.
-export CUDA_VISIBLE_DEVICES=0,1
-
-# Auto-detect number of visible GPUs and adjust resource params accordingly
-NUM_GPUS=$(python3 -c "print(len('${CUDA_VISIBLE_DEVICES}'.split(',')))")
-NUM_POPULATIONS=2  # 2 populations in this experiment
-GPU_PER_POPULATION=$((NUM_GPUS / NUM_POPULATIONS))  # GPUs per population
-
 if [ "$GPU_PER_POPULATION" -ge 2 ]; then
     VLLM_NUM_ENGINES=1
     VLLM_TP=${GPU_PER_POPULATION}
@@ -77,28 +47,7 @@ else
     VLLM_GPU_MEM=0.4
 fi
 
-echo "=== Detected ${NUM_GPUS} GPU(s): gpu_per_population=${GPU_PER_POPULATION}, vllm_num_engines=${VLLM_NUM_ENGINES}, vllm_tp=${VLLM_TP}, zero_stage=${ZERO_STAGE}, sync_backend=${SYNC_BACKEND} ==="
-
-ENV_JSON=$(cat <<EOF
-{
-  "working_dir": "${ROOT_DIR}",
-  "excludes": [".git/", "datasets/", "saves/", "*.whl", "logs/", "wandb/", "checkpoints/", "*.pt", "*.bin", "*.safetensors", "__pycache__/"],
-  "env_vars": {
-    "no_proxy": "localhost,127.0.0.1",
-    "VLLM_USE_V1": "0",
-    "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
-    "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
-    "NCCL_DEBUG": "WARN"
-  }
-}
-EOF
-)
-
-echo "=== Running: CAPO + Co-Evolution (Darwin Optimization) ==="
-
-ray job submit --address="http://localhost:8265" \
-    --runtime-env-json="${ENV_JSON}" \
-    -- python -m marti.cli.commands.train --config-name "CAPO_evo" \
+python3 -m marti.cli.commands.train --config-name CAPO_evo \
     advantage_estimator="CAPO" \
     agent_workflow="parallel" \
     workflow_version=old \
@@ -116,7 +65,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.deepspeed_enable_sleep=False \
     default_agent.vllm_gpu_memory_utilization=${VLLM_GPU_MEM} \
     default_agent.lora_rank=64 \
-    default_agent.lora_alpha=64 \
+    default_agent.lora_alpha=128 \
     shared_deepspeed_engines=True \
     shared_vllm_engines=True \
     default_agent.pretrain="${PRETRAIN_POP_A}" \
@@ -129,7 +78,7 @@ ray job submit --address="http://localhost:8265" \
     default_agent.logging_steps=1 \
     default_agent.max_samples=10000 \
     default_agent.micro_rollout_batch_size=2 \
-    default_agent.rollout_batch_size=64 \
+    default_agent.rollout_batch_size=32 \
     default_agent.training_mode="rl" \
     default_agent.n_samples_per_prompt=6 \
     default_agent.max_epochs=4 \
@@ -144,38 +93,25 @@ ray job submit --address="http://localhost:8265" \
     default_agent.flash_attn=True \
     default_agent.actor_learning_rate=1e-6 \
     default_agent.critic_pretrain=null \
-    default_agent.init_kl_coef=0.00 \
+    default_agent.init_kl_coef=0.01 \
     default_agent.use_kl_loss=True \
     default_agent.max_ckpt_num=1 \
     default_agent.normalize_reward=False \
     default_agent.adam_offload=True \
     default_agent.gradient_checkpointing=True \
     default_agent.ckpt_path="${CKPT_PATH}" \
-    packing_samples=True \
+    packing_samples=False \
     mask_truncated_completions=True \
     shared_agents=False \
-    evolution_interval=7 \
+    evolution_interval=8 \
     evolution_save_dir="${SAVE_PATH}/evolution" \
     prompt_data="${PROMPT_DATA}" \
+    add_prompt_suffix=null \
     input_key="prompt" \
     label_key="answer" \
-    extra_eval_dir="${ROOT_DIR}/datasets/separated" \
-    extra_eval_tasks=["math","coding","science"] \
     use_wandb=False \
-    wandb_mode="${WANDB_MODE}" \
-    wandb_key="${WANDB_KEY}" \
-    wandb_path="${WANDB_PATH}" \
-    wandb_project="darwin-optimization" \
-    wandb_run_name="${EXPERIMENT}" \
-    agents.0.agent-0.pretrain="${PRETRAIN_POP_A}" \
-    agents.1.agent-1.pretrain="${PRETRAIN_POP_A}" \
-    agents.2.agent-2.pretrain="${PRETRAIN_POP_A}" \
-    agents.3.agent-3.pretrain="${PRETRAIN_POP_B}" \
-    agents.4.agent-4.pretrain="${PRETRAIN_POP_B}" \
-    agents.5.agent-5.pretrain="${PRETRAIN_POP_B}" \
-    problem_generation_enabled=False \
-    trajectory_top_ratio=0.5 \
-    ${EXTRA_OVERRIDES} 2>&1 | tee "${LOG_PATH}"
-
-echo "Experiment ${EXPERIMENT} finished."
-ray stop
+    default_agent.seed="${SEED}" \
+    default_agent.top_p=0.95 \
+    default_agent.advantage_estimator=CAPO \
+    rollout_limit="${LIMIT}" \
+    problem_generation_enabled=False 2>&1 | tee "${LOG_PATH}"

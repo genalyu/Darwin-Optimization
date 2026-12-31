@@ -63,6 +63,9 @@ class EvolutionSFT:
             if agent.actor_model_group is None:
                 continue
 
+            workers = agent.actor_model_group._actor_handlers
+            if agent.adapter_state is not None:
+                ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
             # Send SFT request to each worker
             refs = []
             for worker in agent.actor_model_group._actor_handlers:
@@ -76,8 +79,6 @@ class EvolutionSFT:
                 )
                 refs.append(ref)
 
-            try:
-                results = ray.get(refs)
-                print(f"[EvolutionSFT] {pop_name}/{agent_id}: SFT completed")
-            except Exception as e:
-                print(f"[EvolutionSFT] {pop_name}/{agent_id}: SFT failed: {e}")
+            ray.get(refs)
+            if agent.adapter_state is not None:
+                agent.adapter_state = ray.get([w.save_adapter.remote() for w in workers])[0]

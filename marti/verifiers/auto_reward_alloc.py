@@ -22,7 +22,6 @@ class MultiAgentRewardAllocation:
                  alpha=0.5, 
                  beta=0.5,
                  *args, **kwargs):
-        print("Multi-agent Reward Allocation", locals())
         self.name = name
         self.alpha = alpha
         self.beta = beta
@@ -37,22 +36,11 @@ class MultiAgentRewardAllocation:
             return 0.0
 
     def _coding_reward_fn(self, answer, golden):
-        try:
-            checker = golden
-            verify_result = verify_coding_answer(answer, checker)
-            return 1.0 if verify_result['correct'] else 0.0
-        except Exception as e:
-            print(f"Coding verification failed: {e}")
-            return 0.0
+        return float(verify_coding_answer(answer, golden)["correct"])
 
     def _science_reward_fn(self, generated_text: str, golden_answer: str) -> float:
-        try:
-            parsed_result = parse(generated_text)[1]
-            float_result = float(parsed_result)
-            float_answer = float(golden_answer)
-            return 1.0 if abs(float_result - float_answer) < 0.05 * abs(float_answer) else 0.0
-        except Exception:
-            return 0.0
+        from marti.scoring import numeric_reward
+        return numeric_reward(generated_text, golden_answer)
 
     def _dummy_reward_fn(self, generated_text: str, golden_answer: str) -> float:
         return 0.5
@@ -125,7 +113,8 @@ class MultiAgentRewardAllocation:
                     reward_fn = self._science_reward_fn
                 else:
                     raise ValueError(f"Invalid task name: {task}")
-                outcome = np.mean([reward_fn(final, golden_answers[pid]) for final in finals])
+                outcome = (np.mean([reward_fn(final, golden_answers[pid]) for final in finals])
+                           if self.use_ttrl else local_rewards[pid, :, -1].mean())
                 outcome_rewards.append(outcome)
             for pid, prob_rewards in enumerate(local_rewards):
                 local_rewards[pid] = self._reward_shaping(prob_rewards)

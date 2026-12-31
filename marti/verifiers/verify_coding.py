@@ -1,99 +1,48 @@
-import io
-import os
+"""The worker must support isolated Python execution. Never exec in the trainer."""
 import re
-import signal
-import tempfile
-import contextlib
+import shutil
+import subprocess
+from functools import lru_cache
+from pathlib import Path
 
 
-class WriteOnlyStringIO(io.StringIO):
-    def read(self, *args, **kwargs):
-        raise IOError
-
-    def readline(self, *args, **kwargs):
-        raise IOError
-
-    def readlines(self, *args, **kwargs):
-        raise IOError
-
-    def readable(self, *args, **kwargs):
-        return False
-
-
-class redirect_stdin(contextlib._RedirectStream):
-    _stream = 'stdin'
-
-
-class TimeoutException(Exception):
-    pass
-
-
-@contextlib.contextmanager
-def swallow_io():
-    stream = WriteOnlyStringIO()
-    with contextlib.redirect_stdout(stream):
-        with contextlib.redirect_stderr(stream):
-            with redirect_stdin(stream):
-                yield
-
-
-@contextlib.contextmanager
-def time_limit(seconds: float):
-    def signal_handler(signum, frame):
-        raise TimeoutException('Timed out!')
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    signal.signal(signal.SIGALRM, signal_handler)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-
-
-@contextlib.contextmanager
-def chdir(root):
-    if root == '.':
-        yield
-        return
-    cwd = os.getcwd()
-    os.chdir(root)
-    try:
-        yield
-    except BaseException as exc:
-        raise exc
-    finally:
-        os.chdir(cwd)
-
-
-@contextlib.contextmanager
-def create_tempdir():
-    with tempfile.TemporaryDirectory() as dirname:
-        with chdir(dirname):
-            yield dirname
-
-
-def unsafe_execute(program: str, timeout: float = 1.0):
-    with create_tempdir():
-        try:
-            globals = {}
-            with swallow_io():
-                with time_limit(timeout):
-                    exec(program, globals)
-            status = 'passed'
-        except TimeoutException:
-            status = 'failed: time out'
-        except BaseException as e:
-            status = f'failed: {e}'
-    return status
+@lru_cache(maxsize=1)
+def sandbox():
+    exe = shutil.which("bwrap")
+    if not exe or not Path("/usr/bin/python3").exists():
+        raise RuntimeError("isolated Python checker unavailable")
+    args = [exe, "--unshare-all", "--die-with-parent", "--new-session",
+            "--clearenv", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"]
+    for lib in ("/lib", "/lib64"):
+        if Path(lib).exists():
+            args += ["--ro-bind", lib, lib]
+    args += ["--tmpfs", "/tmp", "--chdir", "/tmp", "--dev", "/dev",
+             "/usr/bin/python3", "-I", "-B", "-c", """
+import resource, sys
+for key, limit in [(resource.RLIMIT_AS, 512<<20), (resource.RLIMIT_CPU, 3),
+                   (resource.RLIMIT_NPROC, 0), (resource.RLIMIT_FSIZE, 0),
+                   (resource.RLIMIT_NOFILE, 32), (resource.RLIMIT_CORE, 0)]:
+    resource.setrlimit(key, (limit, limit))
+try:
+    exec(compile(sys.stdin.read(), '<submission>', 'exec'), {'__name__':'__main__'})
+except BaseException:
+    sys.exit(17)
+"""]
+    subprocess.run(args, input=b"assert True", check=True, timeout=5)
+    return args
 
 
 def verify_code(code: str, checker: str, timeout: float = 1.0):
+    args = sandbox()
     program = f'from typing import *\n{code}\n{checker}'
-    status = unsafe_execute(program, timeout)
-    if status == 'passed':
-        correct = True
-    else:
-        correct = False
-    return {'correct': correct, 'status': status}
+    try:
+        result = subprocess.run(args, input=program.encode(), timeout=timeout,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return {"correct": False, "status": "timeout"}
+    if result.returncode not in (0,17):
+        raise RuntimeError("checker infrastructure failure")
+    return {"correct": result.returncode == 0, "status": "passed" if not result.returncode else "failed"}
 
 
 def verify_answer(answer: str, checker: str, timeout: float = 1.0):

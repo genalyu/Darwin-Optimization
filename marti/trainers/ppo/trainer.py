@@ -234,7 +234,7 @@ class PPOTrainer(ABC):
                 self.replay_buffer.append(experience)
 
         torch.cuda.empty_cache()
-        if args.training_mode != "sft":
+        if args.training_mode != "sft" and self.experience_maker.advantage_estimator != "CAPO":
             self.replay_buffer.normalize("advantages", self.strategy)
 
         status = self.ppo_train(steps)

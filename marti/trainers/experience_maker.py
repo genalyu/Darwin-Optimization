@@ -145,7 +145,7 @@ class ExperienceMaker(ABC):
                 experience.kl,
                 action_mask=experience.action_mask,
                 num_actions=num_actions,
-                reward_clip_range=args.reward_clip_range,
+                reward_clip_range=None if self.advantage_estimator == "CAPO" else args.reward_clip_range,
             )
 
             if self.advantage_estimator == "gae":
@@ -164,33 +164,9 @@ class ExperienceMaker(ABC):
                 )
                 experience.advantages = deepcopy(experience.returns)
             elif self.advantage_estimator == "CAPO":
-                # CAPO: use pre-computed hierarchical advantages as the reward signal
-                # at the last action token. KL penalty is already included in
-                # `reward` from compute_reward(). Then cumulative returns give
-                # the correct per-token advantage:
-                #   advantage(t) = CAPO_adv * gamma^(T-1-t) + sum of KL terms
-                hier_adv = experience.info["CAPO_advantage"]
-                num_actions = experience.info["num_actions"]
-
-                # Build reward tensor with hierarchical advantage at last action position
-                if isinstance(num_actions, list):
-                    # packing mode: list of per-sample num_actions, reward is list of tensors
-                    hier_reward = []
-                    for i, r in enumerate(hier_adv):
-                        na = num_actions[i]
-                        r_tensor = torch.zeros(na, device=r.device)
-                        r_tensor[-1] = r
-                        hier_reward.append(r_tensor)
-                else:
-                    # non-packing mode: num_actions is int, reward is (B, A) tensor
-                    hier_reward = torch.zeros_like(reward)
-                    hier_reward[:, num_actions - 1] = hier_adv
-
+                # compute_reward adds KL and places the score at the last valid token.
                 experience.returns = self.get_cumulative_returns(
-                    hier_reward,
-                    experience.action_mask,
-                    generate_kwargs["gamma"],
-                )
+                    reward, experience.action_mask, generate_kwargs["gamma"])
                 experience.advantages = deepcopy(experience.returns)
             else: # ctde
                 raise Exception(f"Unkown advantage_estimator {self.advantage_estimator}")
@@ -250,57 +226,13 @@ class ExperienceMaker(ABC):
             return experiences, rewards        # default rewards
 
         elif args.advantage_estimator == "CAPO":
-            # CAPO: advantages are pre-computed by the controller
-            # (_compute_CAPO_advantages) and stored in samples.
-            #
-            # Three-level hierarchical normalization:
-            #   L3: (r - mean) / std    within same (task, agent) group
-            #   L2: (adv3 - mean) / std across all agents for same task
-            #   L1: (adv2 - mean) / std across all tasks and agents
-            #
-            # Special cases handled in controller:
-            #   k=1 → adv3 = r
-            #   n=1 → adv2 = adv3
-            #   m=1 → adv1 = adv2
-
-            all_rewards = torch.cat([exp.info["reward"] for exp in experiences])
-
-            # Collect pre-computed hierarchical advantages
-            all_adv = []
+            scores = []
             for exp in experiences:
-                if "CAPO_advantage" in exp.info:
-                    adv = exp.info["CAPO_advantage"]
-                    if isinstance(adv, torch.Tensor):
-                        all_adv.append(adv.to(all_rewards.device))
-                    else:
-                        all_adv.append(torch.tensor(adv, device=all_rewards.device))
-                else:
-                    # Fallback: no pre-computed advantage, use raw reward
-                    n = exp.info["reward"].shape[0]
-                    all_adv.append(all_rewards[:n])
-
-            if all_adv:
-                final_adv = torch.cat(all_adv)
-            else:
-                final_adv = all_rewards
-
-            # Store for make_experience_list() to use
-            offset = 0
-            for exp in experiences:
-                n = exp.info["reward"].shape[0]
-                exp.info["CAPO_advantage"] = final_adv[offset:offset + n]
-                offset += n
-
-            # Logging stats
-            star_info = {
-                "star_final_adv_mean": final_adv.mean().item(),
-                "star_final_adv_std": final_adv.std().item() if final_adv.numel() > 1 else 0.0,
-            }
-            for exp in experiences:
-                exp.info.update(star_info)
-
-            # Return raw rewards for KL adjustment and logging
-            return experiences, [exp.info["reward"] for exp in experiences]
+                adv = exp.info["CAPO_advantage"].to(exp.info["reward"].device)
+                if adv.shape != exp.info["reward"].shape or not torch.isfinite(adv).all():
+                    raise ValueError("invalid CAPO scores")
+                scores.append(adv)
+            return experiences, scores
 
         return experiences, [experience.info["reward"] for experience in experiences]
 

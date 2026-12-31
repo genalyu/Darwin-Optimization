@@ -38,33 +38,12 @@ class PopulationManager:
         agent_list: list,
         agent_configs: list,
     ) -> Dict[str, List[tuple]]:
-        """
-        Group agents by population based on their pretrain model path.
-
-        Args:
-            agent_list: list of Agent objects
-            agent_configs: list of [agent_id, agent_config] pairs
-
-        Returns:
-            {pop_name: [(agent_id, agent), ...]}
-        """
-        agent_list_by_pop = {}
-
-        # Build mapping from pretrain path to population name
-        pretrain_to_pop = {}
-        for pop_name, config in self.populations_config.items():
-            pretrain_to_pop[config["base_model"]] = pop_name
-
-        for i, (agent_id, agent_config) in enumerate(agent_configs):
-            pretrain = getattr(agent_config, "pretrain", None)
-            pop_name = pretrain_to_pop.get(pretrain, f"default_pop_{pretrain}")
-
-            if pop_name not in agent_list_by_pop:
-                agent_list_by_pop[pop_name] = []
-            if i < len(agent_list):
-                agent_list_by_pop[pop_name].append((agent_id, agent_list[i]))
-
-        return agent_list_by_pop
+        from marti.capo import population_layout
+        agents = {agent.agent_id: agent for agent in agent_list}
+        if len(agents) != len(agent_configs):
+            raise ValueError("missing or duplicate agent")
+        return {pop: [(aid, agents[aid]) for aid, _ in group]
+                for pop, group in population_layout(agent_configs).items()}
 
     def rebuild_population(
         self,
@@ -123,6 +102,11 @@ class PopulationManager:
             agent: Agent object with actor_model_group
             model_weights: state dict to load
         """
+        if getattr(agent, "adapter_state", None) is not None:
+            if agent.adapter_state.keys() != model_weights.keys():
+                raise ValueError("incompatible offspring")
+            agent.adapter_state = {k: v.detach().cpu().clone() for k,v in model_weights.items()}
+            return
         if agent.actor_model_group is None:
             return
 

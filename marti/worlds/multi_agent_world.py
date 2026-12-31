@@ -107,11 +107,12 @@ class MultiAgentWorld(BaseWorld):
             accuracy = np.mean(outcome_rewards)
 
             metadata = []
-            for indice, prompt, label, debate in zip(all_indices, all_prompts, all_labels, group_history):
+            for indice, prompt, label, debate, score in zip(all_indices, all_prompts, all_labels, group_history, outcome_rewards):
                 metadata.append({
                     "indice": str(indice),
                     "prompt": prompt,
                     "label": str(label),
+                    "score": float(score),
                     "history": debate
                 })
 
@@ -166,6 +167,7 @@ class MultiAgentWorld(BaseWorld):
             return {
                 "prompt": [{"role": "user", "content": agent_data["user"]}],
                 "output": agent_data["assistant"],
+                "tokens": agent_data.get("tokens"),
                 "reward": agent_data["reward"],
                 "agent_id": agent_data["agent_id"],
                 "turn_id": agent_data["turn_id"]
@@ -311,10 +313,17 @@ class MultiAgentWorld(BaseWorld):
                 for agent_id, agent in enumerate(agent_data):
                     agent_tokenizer = self.agents[agent_id]["tokenizer"]
                     for turn in agent:
-                        agent_results[agent_id]["prompts"].append(self.tokenize_fn_with_tok(turn["prompt"], agent_tokenizer))
-                        agent_results[agent_id]["outputs"].append(self.tokenize_fn_with_tok(turn["output"], agent_tokenizer))
+                        if args.agent_workflow == "parallel":
+                            prompt, output = turn["tokens"]
+                            if not prompt or not output:
+                                raise RuntimeError("missing rollout tokens")
+                        else:
+                            prompt = self.tokenize_fn_with_tok(turn["prompt"], agent_tokenizer)
+                            output = self.tokenize_fn_with_tok(turn["output"], agent_tokenizer)
+                        agent_results[agent_id]["prompts"].append(prompt)
+                        agent_results[agent_id]["outputs"].append(output)
                         agent_results[agent_id]["labels"].append(turn["reward"])
-                        agent_results[agent_id]["task_ids"].append(problem_id)
+                        agent_results[agent_id]["task_ids"].append(problem_id // args.n_samples_per_prompt)
 
             samples_list = [[] for _ in range(self.num_agents)]
             for i in range(0, len(agent_results[0]["prompts"]), args.micro_rollout_batch_size):
@@ -346,7 +355,7 @@ class MultiAgentWorld(BaseWorld):
                     agent_results[agent_id]["prompts"].append(self.tokenize_fn_with_tok(prompt, tokenizer))
                     agent_results[agent_id]["outputs"].append(self.tokenize_fn_with_tok(completion, tokenizer))
                     agent_results[agent_id]["labels"].append(reward)
-                    agent_results[agent_id]["task_ids"].append(problem_id)
+                    agent_results[agent_id]["task_ids"].append(problem_id // args.n_samples_per_prompt)
 
             samples_list = [[] for _ in range(self.num_agents)]
             for agent_id in range(self.num_agents):
@@ -378,44 +387,48 @@ class MultiAgentWorld(BaseWorld):
             pred_labels, device="cpu", dtype=torch.float)
         if not self.packing_samples:
             assert action_mask_list is None, "Customized action_mask (eg., agent mask in prime) is not support while packing_samples is False"
-            # NOTE: concat all outputs to following format:
-            #
-            # | [PAD] [PAD] token token token | token token [EOS] [PAD] |
-            # | token token token token token | token token [EOS] [PAD] |
-            # | [PAD] [PAD] [PAD] token token | token token token [EOS] |
-            # |<---------- prompt ----------->|<-------- answer ------->|
-            max_input_len, max_output_len = 0, 0
-            for prompt, output in zip(prompts, outputs):
-                max_input_len = max(max_input_len, len(prompt))
-                max_output_len = max(max_output_len, len(output))
+            if self.args.agent_workflow == "parallel":
+                from marti.capo import padded_rollouts
+                sequences, attention_mask, action_mask = padded_rollouts(prompts, outputs, tokenizer.pad_token_id)
+            else:
+                # NOTE: concat all outputs to following format:
+                #
+                # | [PAD] [PAD] token token token | token token [EOS] [PAD] |
+                # | token token token token token | token token [EOS] [PAD] |
+                # | [PAD] [PAD] [PAD] token token | token token token [EOS] |
+                # |<---------- prompt ----------->|<-------- answer ------->|
+                max_input_len, max_output_len = 0, 0
+                for prompt, output in zip(prompts, outputs):
+                    max_input_len = max(max_input_len, len(prompt))
+                    max_output_len = max(max_output_len, len(output))
 
-            pad_token_id, eos_token_id = tokenizer.pad_token_id, tokenizer.eos_token_id
-            sequences = []
-            for prompt, output in zip(prompts, outputs):
-                # left padding input
-                input_len = len(prompt)
-                input_ids = [pad_token_id] * \
-                    (max_input_len - input_len) + list(prompt)
+                pad_token_id, eos_token_id = tokenizer.pad_token_id, tokenizer.eos_token_id
+                sequences = []
+                for prompt, output in zip(prompts, outputs):
+                    # left padding input
+                    input_len = len(prompt)
+                    input_ids = [pad_token_id] * \
+                        (max_input_len - input_len) + list(prompt)
 
-                # right padding output
-                output_len = len(output)
-                output_ids = list(
-                    output) + [pad_token_id] * (max_output_len - output_len)
+                    # right padding output
+                    output_len = len(output)
+                    output_ids = list(
+                        output) + [pad_token_id] * (max_output_len - output_len)
 
-                if output_ids[output_len - 1] != eos_token_id:
-                    output_ids[min(output_len, len(
-                        output_ids) - 1)] = eos_token_id
+                    if output_ids[output_len - 1] != eos_token_id:
+                        output_ids[min(output_len, len(
+                            output_ids) - 1)] = eos_token_id
 
-                # concat input and output
-                sequences.append(input_ids + output_ids)
+                    # concat input and output
+                    sequences.append(input_ids + output_ids)
 
-            sequences = torch.tensor(sequences)
-            sequences, attention_mask, action_mask = process_sequences(
-                sequences, max_input_len, eos_token_id, pad_token_id
-            )
-            sequences = sequences.to("cpu")
-            attention_mask = attention_mask.to("cpu")
-            action_mask = action_mask.to("cpu")
+                sequences = torch.tensor(sequences)
+                sequences, attention_mask, action_mask = process_sequences(
+                    sequences, max_input_len, eos_token_id, pad_token_id
+                )
+                sequences = sequences.to("cpu")
+                attention_mask = attention_mask.to("cpu")
+                action_mask = action_mask.to("cpu")
             samples = Samples(
                 sequences=sequences,
                 attention_mask=attention_mask,

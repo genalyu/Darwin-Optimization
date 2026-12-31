@@ -105,7 +105,12 @@ def blending_datasets(
 
         ext = os.path.splitext(dataset)[-1]
         # local python script
-        if ext == ".py" or (
+        if dataset == "json" and data_dir and os.path.isdir(data_dir) and os.path.isfile(os.path.join(data_dir,"train.json")):
+            files = {split: os.path.join(data_dir, split+".json") for split in ("train","test")}
+            if not return_eval:
+                files.pop("test")
+            data = load_dataset("json", data_files=files)
+        elif ext == ".py" or (
             os.path.isdir(dataset) and os.path.exists(os.path.join(dataset, f"{dataset_basename}.py"))
         ):
             data = load_dataset(dataset, trust_remote_code=True)
@@ -135,9 +140,8 @@ def blending_datasets(
         if return_eval:
             if eval_split and eval_split in data:
                 eval_data = data[eval_split].select(range(min(max_count, len(data[eval_split]))))
-            # train will contains eval? TODO
             else:
-                eval_data = train_data.select(range(min(max_count, int(len(train_data) * 0.03))))
+                raise ValueError("missing held-out split; refusing to evaluate on training rows")
             eval_data_list.append(eval_data)
 
     # merge datasets

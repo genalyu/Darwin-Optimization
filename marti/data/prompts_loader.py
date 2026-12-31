@@ -1,4 +1,3 @@
-import random
 from tqdm import tqdm
 from torch.utils.data import Dataset
 
@@ -55,7 +54,6 @@ class PromptDatasetWithLabel(Dataset):
 
         self.prompts = []
         indice = 0
-        print(dataset)
         for data in tqdm(dataset, desc="Preprocessing data"):
             prompt = preprocess_data(data, input_template, input_key, apply_chat_template, add_prompt_suffix, add_system_prompt)
             if apply_chat_template and add_think_token != 0:
@@ -70,9 +68,6 @@ class PromptDatasetWithLabel(Dataset):
             self.prompts.append({"prompt": prompt, "label": label, "indice": indice, "task": task})
             indice += 1
 
-        for sample in random.sample(self.prompts, 3):
-            print(sample)
-            print("="*20)
 
     def get_all_prompts(self):
         return self.prompts

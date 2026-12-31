@@ -93,7 +93,7 @@ class EvolutionaryEcosystem:
 
         for key, value in logs.items():
             # Look for reward/return metrics per agent
-            if any(metric in key for metric in ["/reward", "/return", "/rm"]):
+            if key.endswith("/reward"):
                 parts = key.split("/")
                 if len(parts) >= 2:
                     agent_id = parts[0]
@@ -110,11 +110,8 @@ class EvolutionaryEcosystem:
         Keeps only the last f steps worth of experiences.
         """
         lookback = getattr(self.args, "fitness_lookback_steps", 3)
-        self.experience_history.extend(experiences)
-        # Keep only last lookback steps
-        max_experiences = lookback * 10  # rough estimate
-        if len(self.experience_history) > max_experiences:
-            self.experience_history = self.experience_history[-max_experiences:]
+        self.experience_history.append(experiences)
+        self.experience_history = self.experience_history[-lookback:]
 
     def run_evolution_cycle(
         self,
@@ -184,9 +181,10 @@ class EvolutionaryEcosystem:
             print(f"[Evolution] {pop_name} selected: {names}")
 
         # Step 4: Collect best trajectories for SFT
-        best_trajectories = self.trajectory_collector.collect_best_trajectories(
-            self.experience_history
-        )
+        from marti.capo import best_by_question
+        best_trajectories = best_by_question(
+            (row for step_rows in self.experience_history for row in step_rows),
+            self.trajectory_collector.correct_threshold if self.trajectory_collector.require_correct else -float("inf"))
         print(f"[Evolution] Collected {len(best_trajectories)} best trajectories")
 
         # Step 5: Per-population evolution
@@ -241,7 +239,7 @@ class EvolutionaryEcosystem:
             # 5e: SFT on best trajectories (fine-tune offspring before next RL cycle)
             if best_trajectories:
                 self.sft_trainer.train_on_best_trajectories(
-                    pop_name, selected, best_trajectories
+                    pop_name, [(aid, a, None) for aid, a in new_pop_agents], best_trajectories
                 )
 
         # Step 6: Clear experience history (keep it fresh)

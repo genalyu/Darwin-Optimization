@@ -67,6 +67,8 @@ class ModelMerger:
 
         Handles DeepSpeed ZeRO: gathers parameters if ZeRO-3.
         """
+        if getattr(agent, "adapter_state", None) is not None:
+            return {k: v.clone() for k, v in agent.adapter_state.items()}
         state_dict = {}
 
         if agent.actor_model_group is None:
