@@ -9,7 +9,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.check_split import check
-from marti.scoring import numeric_reward
+from marti.scoring import numeric_reward, math_result
 from marti.prompt_templates import messages
 
 TASKS = {"GSM8K":500, "MATH-500":500, "MBPP":500, "HumanEval":164,
@@ -64,12 +64,21 @@ def score(task, answer, gold):
         return int(numeric_reward(answer, gold)), "numeric"
     if task not in ("GSM8K", "MATH-500"):
         raise ValueError(task)
-    from math_verify import parse, verify
-    target = parse(r"\boxed{" + gold + "}", fallback_mode="no_fallback")
-    if not target:
-        raise ValueError("unparseable gold")
-    pred = parse(answer, fallback_mode="no_fallback")
-    return int(bool(pred) and verify(target, pred)), "math" if pred else "invalid"
+    return math_result(answer, gold)
+
+
+def validate_training(root):
+    for split in ("train","test"):
+        rows = json.loads((root/"blended"/(split+".json")).read_text())
+        for task, fn in (("math",lambda x,g:math_result(x,g)[0]),("science",numeric_reward)):
+            subset = [r for r in rows if r["task"]==task]
+            if not subset:
+                raise ValueError("missing task")
+            for row in subset:
+                g = row["answer"]
+                if not fn(r"\boxed{"+str(g)+"}",g) or fn("",g):
+                    raise ValueError(row["id"])
+            print(split, task, len(subset), "score roundtrip")
 
 
 def identity(task, row, index, slot, policies, seed):
@@ -153,6 +162,7 @@ def main():
     args = p.parse_args()
     status = check(args.data)
     if args.action=="validate":
+        validate_training(args.data)
         validate({task:json.loads((args.data/"eval"/(task+".json")).read_text()) for task in TASKS})
         return
     if not args.output:

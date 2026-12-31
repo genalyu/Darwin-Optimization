@@ -439,3 +439,27 @@ class AuditSelection(unittest.TestCase):
             actual["pop_0"]["weights"][0]+=.01
             with self.assertRaises(ValueError):
                 compare(want,actual)
+
+class RewardRegression(unittest.TestCase):
+    @unittest.skipUnless(__import__('importlib.util').util.find_spec("math_verify"),"requires math_verify")
+    def test_raw_latex_through_reward_allocator(self):
+        from marti.verifiers.auto_reward_alloc import MultiAgentRewardAllocation
+        alloc=MultiAgentRewardAllocation()
+        gold=[r"\frac{-1 + \sqrt{5}}{2}",r"2\sqrt{19}","(100,101)",r"14\pi"]
+        histories=[[[dict(assistant=r"\boxed{"+g+"}",turn_id=0)],
+                    [dict(assistant=r"\boxed{"+g+r"}</think>\boxed{0}",turn_id=0)]] for g in gold]
+        rewards,outcomes=alloc.run(histories,gold,["math"]*len(gold))
+        self.assertEqual(rewards.tolist(),[[[1.],[0.]]]*len(gold))
+        self.assertEqual(outcomes,[.5]*len(gold))
+        flat=[[turns[0] for turns in agents] for agents in histories]
+        self.assertEqual(alloc.run(flat,gold,["math"]*len(gold))[1],outcomes)
+
+    def test_checker_completion(self):
+        from marti.verifiers import verify_coding
+        with patch.object(verify_coding,"sandbox",return_value=["isolated"]), patch.object(verify_coding.subprocess,"run") as run:
+            for exitcode in (0,17,23):
+                run.return_value=NS(returncode=exitcode)
+                self.assertEqual(verify_coding.verify_code("pass","assert True")["correct"],exitcode==23)
+            run.return_value=NS(returncode=1)
+            with self.assertRaises(RuntimeError):
+                verify_coding.verify_code("pass","assert True")

@@ -25,6 +25,12 @@ def invalid(r):
         except ValueError:
             return 'number'
     if r['task']=='coding':
+        # Pinned reference imports or tests require facilities absent from
+        # the isolated, standard-library-only scoring environment.
+        incompatible = {'Filter_60852_I':'packaging','Filter_73048_I':'temporary_files',
+                        'Filter_73140_I':'pytest_random_estimate','Prefill_1852_I':'numpy'}
+        if r.get('source_id') in incompatible:
+            return 'unsupported_checker:'+incompatible[r['source_id']]
         try:
             tree = ast.parse(r['answer'])
         except SyntaxError:
@@ -59,7 +65,7 @@ def build(out):
         from .training_sources import match_train
     else:
         from training_sources import match_train
-    match_train(out/'raw',train,sources_map)
+    match_train(out/'raw',train+[r for r in dev if r['task']=='coding'],sources_map)
     math=math_index(raw)
     benchmarks={}
     for name in EVAL:
@@ -122,6 +128,17 @@ def build(out):
             raise ValueError((task,len(pool[task]),collections.Counter(x.split(':')[0] for x in excluded.values())))
         selected.extend(sorted(pool[task],key=rank)[:n])
     selected.sort(key=rank)
+    # Preserve matching dev prompts, replace unmatched or unsupported suites
+    # from the unused screened pool, never from the 600 chosen training items.
+    reserve=sorted(pool['coding'],key=rank)[TASKS['coding'][1]:]
+    unavailable={rid for rid,_,_ in screen(reserve,{r['id']:r for r in selected})}
+    candidates=iter(r for r in reserve if r['id'] not in unavailable)
+    replacements={}
+    for i,r in enumerate(dev):
+        if r['task']=='coding' and (not r.get('source_id') or invalid(r)):
+            dev[i]=next(candidates)
+            replacements[r['id']]=dev[i]['id']
+
     out.mkdir(parents=True,exist_ok=True)
     def save(path,obj):
         data=(json.dumps(obj,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode()
@@ -131,7 +148,7 @@ def build(out):
     hashes={name:save(out/'eval'/(name+'.json'),rows) for name,rows in benchmarks.items()}
     hashes['train']=save(out/'blended/train.json',selected)
     hashes['dev']=save(out/'blended/test.json',dev)
-    meta=dict(upstream=sources_map,inputs=sources,outputs=hashes,excluded=excluded,eval_counts=counts,
+    meta=dict(dev_replacements=replacements,upstream=sources_map,inputs=sources,outputs=hashes,excluded=excluded,eval_counts=counts,
               train_counts=collections.Counter(r['task'] for r in selected),
               eligible={k:len(v) for k,v in pool.items()},status='candidate',
               lexical_screen=dict(n=9,jaccard=0.5,flagged_pairs=near),unresolved=['gold correctness review','runtime scoring validation'])

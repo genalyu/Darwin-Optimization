@@ -31,6 +31,12 @@ def audit(root):
         raise ValueError('split size')
     if len({(x['source'],x['source_id']) for x in train})!=2000 or len({body(x) for x in train})!=2000:
         raise ValueError('duplicate training records')
+    coding=[x for x in dev+train if x['task']=='coding']
+    if len(coding)!=750 or len({r['source_id'] for r in coding})!=750:
+        raise ValueError("duplicate or missing coding source")
+    if any('Your code should pass the following unit tests:' in r['prompt'] or
+           r['answer'].strip() in r['prompt'] for r in coding):
+        raise ValueError("visible coding tests")
     held={x['id']:x for x in dev}
     for name,n in COUNTS.items():
         rows=load('eval/'+name+'.json')

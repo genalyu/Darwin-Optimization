@@ -1,8 +1,8 @@
 import numpy as np
 from collections import Counter
 from copy import deepcopy
-from marti.verifiers.qwen.qwen_eval import qwen_reward_fn, qwen_reward_fn_format, extract_answer, majority_vote
-from math_verify import parse, verify
+from math_verify import parse
+from marti.scoring import math_result
 from marti.verifiers.verify_coding import verify_answer as verify_coding_answer
 
 # def jaccard_sim(ans1, ans2):
@@ -28,12 +28,7 @@ class MultiAgentRewardAllocation:
         self.use_ttrl = kwargs.get("ttrl", False)
 
     def _math_reward_fn(self, answer, golden):
-        try:
-            parsed_answer = parse(answer)
-            parsed_golden = parse(golden)
-            return 1.0 if verify(parsed_golden, parsed_answer) else 0.0
-        except Exception:
-            return 0.0
+        return float(math_result(answer, golden)[0])
 
     def _coding_reward_fn(self, answer, golden):
         return float(verify_coding_answer(answer, golden)["correct"])
@@ -97,7 +92,8 @@ class MultiAgentRewardAllocation:
                     reward_fn = self._science_reward_fn
                 else:
                     raise ValueError(f"Invalid task name: {task}")
-                outcome = np.mean([reward_fn(agent[-1], golden_answers[pid]) for agent in prob_answers])
+                outcome = (np.mean([reward_fn(answer, golden_answers[pid]) for answer in prob_answers])
+                           if self.use_ttrl else local_rewards[pid].mean())
                 outcome_rewards.append(outcome)
             local_rewards = self._reward_shaping(local_rewards, turn_ids)
         else:
@@ -264,6 +260,7 @@ class MADRewardAllocation:
         self.reward_shaping_beta = reward_shaping_beta
 
     def assign_rewards(self, all_answers, golden_answer):
+        from marti.verifiers.qwen.qwen_eval import qwen_reward_fn, majority_vote
         """
         all_answers: (M, T) where each all_answers[m][t] is the answer of the m-th agent at turn t.
         """
@@ -343,6 +340,7 @@ class ChainRewardAllocation:
         self.reward_shaping_beta = reward_shaping_beta
 
     def assign_rewards(self, all_answers, golden_answers):
+        from marti.verifiers.qwen.qwen_eval import qwen_reward_fn, extract_answer
         # (num_question, num_agents)
         M, T = len(all_answers), len(all_answers[0])
 
@@ -405,6 +403,7 @@ class AggRewardAllocation:
         self.reward_shaping_alpha = reward_shaping_alpha
 
     def assign_rewards(self, all_answers, golden_answers):
+        from marti.verifiers.qwen.qwen_eval import qwen_reward_fn, extract_answer
         M, T = len(all_answers), len(all_answers[0])
 
         local_rewards = np.zeros((M, T), dtype=np.float32)

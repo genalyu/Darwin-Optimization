@@ -17,7 +17,7 @@ def sandbox():
         if Path(lib).exists():
             args += ["--ro-bind", lib, lib]
     args += ["--tmpfs", "/tmp", "--chdir", "/tmp", "--dev", "/dev",
-             "/usr/bin/python3", "-I", "-B", "-c", """
+             "/usr/bin/python3", "-I", "-B", "-S", "-c", """
 import resource, sys
 for key, limit in [(resource.RLIMIT_AS, 512<<20), (resource.RLIMIT_CPU, 3),
                    (resource.RLIMIT_NPROC, 0), (resource.RLIMIT_FSIZE, 0),
@@ -27,8 +27,12 @@ try:
     exec(compile(sys.stdin.read(), '<submission>', 'exec'), {'__name__':'__main__'})
 except BaseException:
     sys.exit(17)
+# A normal early process exit must never count as completing the tests.
+sys.exit(23)
 """]
-    subprocess.run(args, input=b"assert True", check=True, timeout=5)
+    for probe, expected in ((b"assert True",23),(b"assert False",17),(b"raise SystemExit(0)",17)):
+        if subprocess.run(args, input=probe, timeout=5).returncode != expected:
+            raise RuntimeError("checker isolation or exit status self-test failed")
     return args
 
 
@@ -40,9 +44,9 @@ def verify_code(code: str, checker: str, timeout: float = 1.0):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {"correct": False, "status": "timeout"}
-    if result.returncode not in (0,17):
+    if result.returncode not in (0,17,23):
         raise RuntimeError("checker infrastructure failure")
-    return {"correct": result.returncode == 0, "status": "passed" if not result.returncode else "failed"}
+    return {"correct": result.returncode == 23, "status": "passed" if result.returncode == 23 else "failed"}
 
 
 def verify_answer(answer: str, checker: str, timeout: float = 1.0):
