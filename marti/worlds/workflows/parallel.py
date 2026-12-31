@@ -112,8 +112,14 @@ class MultiAgentParallel(MultiAgentWorkflow):
         for i, llm in enumerate(llms):
             chunk = chat_prompts[i * per_engine_batch : (i + 1) * per_engine_batch]
             if chunk:
+                params = self.sampling_params
+                if "rollout_seed" in agent:
+                    from copy import deepcopy
+                    params = [deepcopy(self.sampling_params) for _ in chunk]
+                    for j, request in enumerate(params):
+                        request.seed = agent["rollout_seed"] + i*per_engine_batch + j
                 all_output_refs.append(
-                    llm.generate.remote(chunk, sampling_params=self.sampling_params)
+                    llm.generate.remote(chunk, sampling_params=params)
                 )
 
         all_outputs = sum(ray.get(all_output_refs), [])

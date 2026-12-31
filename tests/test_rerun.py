@@ -399,3 +399,22 @@ class AblationChecks(unittest.TestCase):
                 args.micro_train_batch_size+=1
                 with self.assertRaises(ValueError):
                     update_plan(args)
+
+    def test_stream_evidence(self):
+        from marti.capo import stream_seed,rollout_record
+        import runpy
+        seed=stream_seed(42,8,"mutation","pop_0")
+        self.assertNotEqual(seed,stream_seed(42,8,"mutation","pop_1"))
+        m=runpy.run_path("marti/evolution/perturbation.py")["GaussianPerturber"](NS())
+        def trial():
+            return m.reproduce({"q":torch.arange(64.)},generator=torch.Generator().manual_seed(seed))[1]["q"]
+        first=trial()
+        torch.randn(128)
+        self.assertTrue(torch.equal(first,trial()))
+        batch=NS(action_mask=torch.ones(4,2),labels=torch.tensor([1.,0.,1.,1.]),task_ids=[0,0,1,1])
+        record=rollout_record(["foo","bar"],[[batch]],["a"],42,1,2)
+        self.assertEqual(record["agents"]["a"]["successes"],[1,2])
+        self.assertEqual(record["agents"]["a"]["generated_tokens"],8)
+        self.assertNotIn("foo",str(record))
+        with self.assertRaises(ValueError):
+            rollout_record(["foo","bar"],[[batch]],["a"],42,1,3)

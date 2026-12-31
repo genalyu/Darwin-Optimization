@@ -51,6 +51,7 @@ class GaussianPerturber:
         self,
         merged_weights: Dict[str, torch.Tensor],
         fisher_accum: Optional[Dict[str, torch.Tensor]] = None,
+        generator=None,
     ) -> List[Dict[str, torch.Tensor]]:
         """
         Create offspring from merged model via Gaussian perturbation.
@@ -82,7 +83,7 @@ class GaussianPerturber:
                 for name in selected_keys:
                     param = merged_weights[name]
                     scale = noise_scales[name]
-                    noise = torch.randn_like(param.float()) * noise_std * scale
+                    noise = torch.randn(param.shape, device=param.device, dtype=torch.float32, generator=generator) * noise_std * scale
                     offspring_weights[name] = (param.float() + noise).to(param.dtype)
                 offspring_list.append(offspring_weights)
 

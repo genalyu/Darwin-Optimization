@@ -80,8 +80,12 @@ class LLMRayActor(BaseLLMRayActor):
 
     def generate(self, *args, **kwargs):
         sampling_params = kwargs.get("sampling_params", None)
+        if isinstance(sampling_params, list):
+            if not args or len(sampling_params) != len(args[0]):
+                raise ValueError("one sampling configuration required per prompt")
+            return self.llm.generate(*args, **kwargs)
         if sampling_params is not None:
-            truncate_prompt_tokens = sampling_params.truncate_prompt_tokens
+            truncate_prompt_tokens = getattr(sampling_params, "truncate_prompt_tokens", None)
         else:
             truncate_prompt_tokens = None
         

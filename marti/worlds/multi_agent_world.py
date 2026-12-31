@@ -89,7 +89,7 @@ class MultiAgentWorld(BaseWorld):
             max_tokens=self.shared_generate_kwargs.get("max_new_tokens", 1024),
             min_tokens=self.shared_generate_kwargs.get("min_new_tokens", 16),
             skip_special_tokens=self.shared_generate_kwargs.get("skip_special_tokens", False),
-            truncate_prompt_tokens=self.args.prompt_max_len if self.args.truncate_prompt else None
+            **({"truncate_prompt_tokens":self.args.prompt_max_len} if self.args.truncate_prompt else {})
         )
 
         group_game, group_args = self._build_multi_world(self.agents, sampling_params)
@@ -143,6 +143,7 @@ class MultiAgentWorld(BaseWorld):
 
             rank_agents[aid]["llms"] = llms
             rank_agents[aid]["tokenizer"] = agent["tokenizer"]
+            rank_agents[aid]["enable_thinking"] = agent.get("enable_thinking", False)
             rank_agents[aid]["is_reasoning_model"] = agent["is_reasoning_model"]
         return rank_agents
 
@@ -184,7 +185,7 @@ class MultiAgentWorld(BaseWorld):
                             min_tokens=self.shared_generate_kwargs.get("min_new_tokens", 16),
                             skip_special_tokens=self.shared_generate_kwargs.get("skip_special_tokens", False),
                             include_stop_str_in_output=True,
-                            truncate_prompt_tokens=self.args.prompt_max_len if self.args.truncate_prompt else None)
+                            **({"truncate_prompt_tokens":self.args.prompt_max_len} if self.args.truncate_prompt else {}))
 
         group_game, group_args = self._build_multi_world(rank_agents, sampling_params)
         group_game.run(all_prompts, all_tasks, **group_args)
@@ -257,6 +258,10 @@ class MultiAgentWorld(BaseWorld):
         """
         args = self.strategy.args
         rank_agents = self.get_rank_agents(rank, world_size)
+        if "rollout_seed" in all_prompts:
+            if len(rank_agents) != 1 or world_size != 1:
+                raise ValueError("expected one policy per seeded rollout")
+            rank_agents[0]["rollout_seed"] = all_prompts["rollout_seed"]
 
         all_prompts, all_labels, all_tasks = all_prompts["prompt"], all_prompts["label"], all_prompts["task"]
         # Expand prompt list based on the number of samples per prompt

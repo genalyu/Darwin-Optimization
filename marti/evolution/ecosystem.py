@@ -207,6 +207,8 @@ class EvolutionaryEcosystem:
         if self.mode != "no_sft" and getattr(self.args, "rollout_limit", None) == 9 and not best_trajectories:
             raise RuntimeError("cycle check requires SFT trajectories")
 
+        from marti.capo import stream_seed
+        trace = {}
         # Step 5: Per-population evolution
         for pop_name, pop_config in self.populations_config.items():
             b = pop_config.get("agents_per_population", 2)
@@ -216,6 +218,11 @@ class EvolutionaryEcosystem:
             if not selected:
                 raise RuntimeError(f"{pop_name}: no survivors")
 
+            mutation_seed = stream_seed(self.args.seed, step, "mutation", pop_name)
+            trace[pop_name] = dict(selected=[aid for aid,_,_ in selected],
+                                   scores=[float(v) for _,_,v in selected],
+                                   weights=None if self.mode=="shared_sft" else self.merger._compute_weights(selected),
+                                   mutation_seed=mutation_seed if self.mode not in ("no_mutation","shared_sft") else None)
             if self.mode == "shared_sft":
                 if best_trajectories:
                     import ray
@@ -249,7 +256,9 @@ class EvolutionaryEcosystem:
                 from copy import deepcopy
                 offspring = [deepcopy(pop_merged) for _ in range(b)]
             else:
-                offspring = self.perturber.reproduce(pop_merged, fisher_accum=fisher)
+                import torch
+                generator = torch.Generator().manual_seed(mutation_seed)
+                offspring = self.perturber.reproduce(pop_merged, fisher_accum=fisher, generator=generator)
             print(f"[Evolution] {pop_name}: Generated {len(offspring)} offspring")
 
             # 5d: Population replacement (load perturbed weights into agents)
@@ -269,7 +278,7 @@ class EvolutionaryEcosystem:
 
         # Step 7: Log and save
         self._log_evolution(fitness_scores, selected_by_pop, step)
-        self._save_evolution_checkpoint(fitness_scores, step)
+        self._save_evolution_checkpoint(fitness_scores, step, trace)
 
         print(f"[Evolution] Cycle #{self.evolution_step} complete\n")
         return agent_list
@@ -306,11 +315,14 @@ class EvolutionaryEcosystem:
         self,
         fitness_scores: Dict[str, float],
         step: int,
+        trace: dict,
     ):
         """Save evolution metadata checkpoint."""
         checkpoint = {
             "evolution_step": self.evolution_step,
             "global_step": step,
+            "populations": trace,
+            "mode": self.mode,
             "fitness_scores": fitness_scores,
             "reward_history": {k: list(v) for k, v in self.reward_history.items()},
         }
@@ -322,4 +334,4 @@ class EvolutionaryEcosystem:
             with open(path, "w") as f:
                 json.dump(checkpoint, f, indent=2, default=str)
         except Exception as e:
-            print(f"[Evolution] Failed to save checkpoint: {e}")
+            raise RuntimeError("could not preserve evolution trace") from e

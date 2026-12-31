@@ -194,3 +194,35 @@ def update_plan(args):
         raise ValueError("expected complete batches with four accumulation steps")
     per_rollout = args.max_epochs * (n // batch)
     return per_rollout, per_rollout * args.schedule_rollouts
+
+
+def stream_seed(seed, step, stream, identity):
+    """Stable across processes and independent of controller scheduling order."""
+    import hashlib
+    data = f"{seed}/{step}/{stream}/{identity}".encode()
+    return int.from_bytes(hashlib.sha256(data).digest()[:8], "big") % (2**63-100000)
+
+
+def rollout_record(prompts, batches, agent_ids, seed, step, repeats):
+    import hashlib
+    record = dict(step=step, seed=seed, repeats=repeats, agents={},
+                  prompts=[hashlib.sha256(text.encode()).hexdigest() for text in prompts])
+    n = len(prompts)
+    for aid,group in zip(agent_ids,batches):
+        counts = [0]*n
+        seen = [0]*n
+        tokens = 0
+        for batch in group:
+            tokens += int(batch.action_mask.sum())
+            for idx, score in zip(batch.task_ids,batch.labels.tolist()):
+                if not 0 <= idx < n or score not in (0,1):
+                    raise ValueError("invalid evidence row")
+                seen[idx] += 1
+                counts[idx] += int(score)
+        if seen != [repeats]*n:
+            raise ValueError("incomplete paired rollout")
+        record["agents"][aid] = dict(successes=counts, generated_tokens=tokens,
+                                     seed=stream_seed(seed,step,"rollout",aid))
+    if len(record["agents"]) != len(agent_ids):
+        raise ValueError("incomplete agent evidence")
+    return record

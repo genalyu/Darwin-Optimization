@@ -844,6 +844,18 @@ class MultiAgentController(BaseController):
         for aid, batches in zip(agent_ids, shared_data):
             logs_dict[f"{aid}/reward"] = torch.cat([b.labels for b in batches]).float().mean().item()
 
+        if hasattr(self.args, "schedule_rollouts"):
+            from marti.capo import rollout_record
+            from pathlib import Path
+            import json
+            evidence = rollout_record(rand_prompts["prompt"], shared_data, agent_ids,
+                                      self.args.seed, steps, self.args.n_samples_per_prompt)
+            evidence.update(variant=self.args.capo_variant, evolution=self.args.evolution_mode)
+            directory = Path(self.args.save_path)/"rollouts"
+            directory.mkdir(parents=True,exist_ok=True)
+            with (directory/f"{steps:04}.json").open("x") as target:
+                json.dump(evidence,target)
+
         # Release ObjectRefs so Ray GC can reclaim object store memory
         del per_agent_data
         del all_agent_results
@@ -971,7 +983,9 @@ class MultiAgentController(BaseController):
 
         # Generate using the standard flow but with single agent
         world_size = 1  # single rank for single agent generation
-        all_prompts = rand_prompts
+        from marti.capo import stream_seed
+        all_prompts = dict(rand_prompts, rollout_seed=stream_seed(
+            self.args.seed, steps, "rollout", agent.agent_id))
 
         samples_ref = generate_samples_remote.remote(
             world_ref, all_prompts, 0, world_size)
