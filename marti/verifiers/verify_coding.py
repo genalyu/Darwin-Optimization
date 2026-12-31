@@ -33,6 +33,19 @@ sys.exit(23)
     for probe, expected in ((b"assert True",23),(b"assert False",17),(b"raise SystemExit(0)",17)):
         if subprocess.run(args, input=probe, timeout=5).returncode != expected:
             raise RuntimeError("checker isolation or exit status self-test failed")
+    probe = b"""
+import os, resource, socket
+assert not any(os.path.exists(p) for p in ('/opt/ml/output','/workspace/code','/proc/self','/root'))
+assert not os.environ.get('PYTHONPATH')
+assert set(name for _,name in socket.if_nameindex()) <= {'lo'}
+assert os.statvfs('/usr').f_flag & os.ST_RDONLY
+assert resource.getrlimit(resource.RLIMIT_NPROC)==(0,0)
+assert resource.getrlimit(resource.RLIMIT_CPU)==(3,3)
+assert resource.getrlimit(resource.RLIMIT_AS)==(512<<20,512<<20)
+assert resource.getrlimit(resource.RLIMIT_FSIZE)==(0,0)
+"""
+    if subprocess.run(args,input=probe,timeout=5).returncode != 23:
+        raise RuntimeError("checker filesystem, network, or resource limits not verified")
     return args
 
 

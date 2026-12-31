@@ -7,9 +7,9 @@ import sys
 
 from pinned_source import fetch_pinned
 
-# Debian trixie/main amd64 Packages index. Requires glibc >= 2.38.
-DEB = "pool/main/b/bubblewrap/bubblewrap_0.12.0-1~deb13u1_amd64.deb"
-SHA = "70aca4fa8daeacb677ec00e8063eb586f08ae3d94b1f11e684370b5524c43431"
+# Debian bookworm/main amd64 Packages index. Requires glibc >= 2.34.
+DEB = "pool/main/b/bubblewrap/bubblewrap_0.8.0-2+deb12u1_amd64.deb"
+SHA = "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb"
 
 
 def main(target):
