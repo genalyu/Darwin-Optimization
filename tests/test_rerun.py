@@ -609,3 +609,25 @@ class VersionedInputChecks(unittest.TestCase):
             shards=[v for k,v in MODELS[size]["files"].items() if k.endswith(".safetensors")]
             self.assertEqual(len(shards),count)
             self.assertTrue(all(len(row["sha256"])==64 for row in shards))
+
+class ScienceReviewChecks(unittest.TestCase):
+    def test_reviewed_selection_and_partition(self):
+        from scripts.replay_split import INDEX,originals
+        import json
+        frozen=json.loads(INDEX.read_bytes())
+        pool=originals(frozen["manifest"])
+        recalculated={
+            "07199":42*145/52, "07287":22*1.008/6.02214076e23,
+            "20501":.5*1.2*(6**2-3**2),
+            "22672":6.67e-11*6e24*800*(1/6.4e6-1/7.4e6),
+            "17469":100/4, "39056":4.54/4.468,
+            "45674":25/65, "48787":1040/100-9.81,
+        }
+        parts={s:{key for key,_ in frozen[s]} for s in ("train","test")}
+        self.assertFalse(parts["train"] & parts["test"])
+        for key,value in recalculated.items():
+            row="science-webinstruct-"+key
+            self.assertIn(row,parts['train']|parts['test'])
+            self.assertAlmostEqual(float(pool[row]['answer']),value,delta=.05*abs(value))
+        for key in ("34059","29043","03783","37660","42165","22591","30839","44147"):
+            self.assertNotIn("science-webinstruct-"+key,parts["train"]|parts["test"])

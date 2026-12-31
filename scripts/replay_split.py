@@ -10,7 +10,7 @@ sys.path.insert(0,str(ROOT))
 from scripts.check_split import check
 from scripts.source_rows import sources, evaluation, science_evaluation
 
-LOCK = '3e1bf95a5bc33e90496f6e02e6cf5a61a5182c9f7bbc5ce7175a17fb1292bc54'
+LOCK = 'e3d67c5767a4d06328ec1252834417db94b0a699ca52bed6143fb4a491da7472'
 INDEX = ROOT/'scripts'/'selection.json'
 SEPARATOR = '\n\nYour code should pass the following unit tests:'
 SIGNATURE = '\n\nFunction signature: '

@@ -7,6 +7,15 @@ TASKS = {'math': ('math',600), 'coding':('kodcode',600), 'science':('webinstruct
 EVAL = ['GSM8K','MATH-500','HumanEval','MBPP','SciBench','GPQA','MMLU']
 
 
+PRIOR_SCIENCE_DEV = {'science-webinstruct-'+i for i in (
+    '00551', '04209', '06013', '08653', '08947', '10733', '12493', '14939',
+    '16036', '16346', '17269', '17720', '17994', '18333', '20361', '22591',
+    '23046', '23524', '25985', '28381', '28557', '30763', '31133', '32417',
+    '32446', '33959', '34040', '35905', '36425', '39506', '43721', '44958',
+    '47012', '47588', '50877', '51013',
+)}
+
+
 def digest(x):
     return hashlib.sha256(x).hexdigest()
 
@@ -19,6 +28,18 @@ def invalid(r):
     if r['source'] != TASKS[r['task']][0] or not r['answer'].strip() or not norm(r['prompt']):
         return 'fields'
     if r['task']=='science':
+        # Exclude unusable numeric tasks before deterministic ranking.
+        defects = {
+            '34059':'visible_answer', '29043':'visible_answer', '42165':'visible_target_proof',
+            '37660':'diagram_only', '03783':'missing_figure', '44147':'broken_exponent',
+            '30839':'broken_unit', '22591':'missing_correct_choice',
+            '28180':'ambiguous_speed_vs_velocity', '42030':'inconsistent_argon_work',
+            '18045':'ambiguous_time_origin',
+        }
+        if r['id'].startswith('science-webinstruct-') and r['id'].split('-')[-1] in defects:
+            return defects[r['id'].split('-')[-1]]
+        if re.search(r'(?i)\b(?:answer|ans)\s*(?:is|:|=)\s*[-+]?\d',r['prompt']):
+            return 'visible_answer'
         try:
             if not math.isfinite(float(r['answer'])):
                 return 'number'
@@ -143,8 +164,14 @@ def build(out):
     for task,(_,n) in TASKS.items():
         if len(available[task])<n:
             raise ValueError((task,len(available[task])))
-        selected.extend(available[task][:n])
-        reserve[task]=iter(available[task][n:])
+        # Keep the prior development replacements out of training even on refill.
+        prior_dev=set(PRIOR_SCIENCE_DEV)
+        eligible=[r for r in available[task] if r['id'] not in prior_dev]
+        if len(eligible)<n:
+            raise ValueError(('not enough training rows',task))
+        selected.extend(eligible[:n])
+        used={r['id'] for r in eligible[:n]}
+        reserve[task]=iter([r for r in available[task] if r['id'] not in used])
     selected.sort(key=rank)
     # Keep development data independently verifiable and disjoint from test.
     tests={f"{name}:{r['source_id']}":r for name,rows in benchmarks.items() for r in rows}
