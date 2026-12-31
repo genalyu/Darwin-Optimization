@@ -59,6 +59,16 @@ def run():
         loss=PolicyLoss(sum_actions=True)(new,replay.action_log_probs,replay.advantages,valid)
         loss.backward()
         torch.testing.assert_close(new.grad,-valid.float()*replay.advantages/3)
+        def eval_generate(inputs,sampling_params):
+            assert len(inputs)==2
+            assert [x.seed for x in sampling_params]==[900,901]
+            return [NS(prompt_token_ids=[1],outputs=[NS(text=r"\boxed{2}",
+                    token_ids=[2],finish_reason="stop")]) for _ in inputs]
+        eval_agent=dict(agent,rollout_seed=900,llms=[NS(generate=NS(remote=eval_generate))])
+        validation=MultiAgentWorld(NS(args=args),[eval_agent])
+        report=validation.evaluate_samples(dict(prompts,indice=[7,12]))
+        assert [r["indice"] for r in report["metadata"]]==["7","12"]
+        assert report["accuracy"]==1
         print("rollout/replay checks passed")
 
 

@@ -880,21 +880,29 @@ class MultiAgentController(BaseController):
         output = Path(self.args.save_path) / "evaluation" / f"step-{steps}"
         output.mkdir(exist_ok=True, parents=True)
         columns = []
-        agents = self.agent_list
-        if hasattr(self.args, "population_count"):
-            from marti.scaling import evaluation_slots
-            slots = evaluation_slots(self.args.population_count, self.args.agents_per_population)
-            agents = [self.agent_list[i] for i in slots]
-        for agent in agents:
-            workers = agent.actor_model_group._actor_handlers
-            ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
-            ray.get([w.broadcast_to_vllm.remote() for w in workers])
-            world = MultiAgentWorld(strategy=self.strategy, agents=[agent.get_metadata()])
+        from marti.capo import stream_seed
+        from marti.scaling import validation_draws
+        slots=range(len(self.agent_list))
+        if hasattr(self.args,"population_count"):
+            slots=validation_draws(self.args.population_count,self.args.agents_per_population)
+        previous=None
+        for draw,index in enumerate(slots):
+            agent=self.agent_list[index]
+            if index != previous:
+                workers = agent.actor_model_group._actor_handlers
+                ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
+                ray.get([w.broadcast_to_vllm.remote() for w in workers])
+                previous=index
+            metadata=agent.get_metadata()
+            metadata["rollout_seed"]=stream_seed(self.args.seed,steps,"dev/"+task,draw)
+            world = MultiAgentWorld(strategy=self.strategy, agents=[metadata])
             rows = world.evaluate_samples(prompts)["metadata"]
             if [r["indice"] for r in rows] != [str(item["indice"]) for item in inputs]:
                 raise ValueError("evaluation order mismatch")
             columns.append([r["score"] for r in rows])
-            (output / f"{task}-{agent.agent_id}.json").write_text(json.dumps(rows))
+            for j,row in enumerate(rows):
+                row.update(draw=draw,policy=agent.agent_id,seed=metadata["rollout_seed"]+j)
+            (output / f"{task}-{agent.agent_id}-draw{draw}.json").write_text(json.dumps(rows))
         by_question = list(zip(*columns))
         if len(columns) == 6:
             metrics = six_scores(by_question)

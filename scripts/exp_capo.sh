@@ -28,7 +28,7 @@ python3 -c 'from marti.verifiers.verify_coding import sandbox; sandbox()'
 NUM_GPUS=$(python3 -c 'import torch; print(torch.cuda.device_count())')
 P=${POPULATION_COUNT:-2}
 N=${AGENTS_PER_POPULATION:-3}
-case "$P/$N" in 2/3|2/4|2/5|2/6|3/3|4/3) ;; *) exit 2 ;; esac
+case "$P/$N" in 1/1|1/3|2/3|2/4|2/5|2/6|3/3|4/3) ;; *) exit 2 ;; esac
 (( NUM_GPUS <= 8 && NUM_GPUS % P == 0 )) || exit 2
 GPU_PER_POPULATION=$((NUM_GPUS / P))
 case "$GPU_PER_POPULATION" in 1|2|4) ;; *) exit 2 ;; esac
@@ -63,7 +63,9 @@ case "$MERGE" in slerp|linear|ties) ;; *) exit 2 ;; esac
 case "$LAYERS" in all|skip_infra|deep_only|top_k_layers) ;; *) exit 2 ;; esac
 case "$SCALE" in approx_fisher|param_std|uniform) ;; *) exit 2 ;; esac
 VARIANT="${CAPO_VARIANT:-original}"
-MODE="${EVOLUTION_MODE:-full}"
+DEFAULT_MODE=full
+if [[ "$P/$N" == 1/1 ]]; then DEFAULT_MODE=none; fi
+MODE="${EVOLUTION_MODE:-$DEFAULT_MODE}"
 REPEATS=6
 TRAIN_BATCH=64
 EVOLVE=True

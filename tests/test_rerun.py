@@ -706,3 +706,29 @@ class ReleaseEvidenceChecks(unittest.TestCase):
             write(items,"prior")
             with self.assertRaises(ValueError):
                 validate_references(root)
+
+class SinglePopulationChecks(unittest.TestCase):
+    def test_six_draws_and_no_singleton_evolution(self):
+        from types import SimpleNamespace
+        from marti.scaling import configure_layout,validation_draws,evaluation_slots
+        from marti.capo import stream_seed
+        self.assertEqual(validation_draws(1,1),(0,)*6)
+        self.assertEqual(validation_draws(1,3),(0,0,1,1,2,2))
+        self.assertEqual(validation_draws(2,6),(0,1,2,6,7,8))
+        self.assertEqual(evaluation_slots(1,3),(0,1,2))
+        self.assertEqual(len({stream_seed(42,0,"dev/default",i)+j for i in range(6) for j in range(500)}),3000)
+        cfg=SimpleNamespace(population_count=1,agents_per_population=1,
+            capo_variant="grpo",evolution_mode="none",evolution_enabled=False,
+            default_agent=SimpleNamespace(pretrain="model"))
+        configure_layout(cfg)
+        self.assertEqual(len(cfg.agents),1)
+        cfg.evolution_enabled=True
+        cfg.evolution_mode="full"
+        with self.assertRaises(ValueError):
+            configure_layout(cfg)
+        cfg.agents_per_population=3
+        configure_layout(cfg)
+        self.assertEqual(len(cfg.agents),3)
+        cfg.capo_variant="B"
+        with self.assertRaises(ValueError):
+            configure_layout(cfg)
