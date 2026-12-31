@@ -37,7 +37,7 @@ SHA256 = {
 }
 
 
-def sources(cache):
+def sources(cache, names=None):
     import pyarrow as pa
     import pyarrow.parquet as pq
     cache.mkdir(parents=True,exist_ok=True)
@@ -55,7 +55,8 @@ def sources(cache):
             rows=[json.loads(line) for line in raw.splitlines() if line.strip()]
         return rows,sha
     with ThreadPoolExecutor(5) as pool:
-        return dict(zip(URLS,pool.map(read,URLS)))
+        names = tuple(URLS if names is None else names)
+        return dict(zip(names,pool.map(read,names)))
 
 
 def evaluation(data):
