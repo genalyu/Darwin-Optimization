@@ -1,0 +1,7 @@
+{
+  "manifest": "e3d67c5767a4d06328ec1252834417db94b0a699ca52bed6143fb4a491da7472",
+  "scope": "Source matching, visible answer screening and independent numeric checks of science replacements. Not a proof of all source labels.",
+  "excluded": ["34059", "29043", "42165", "37660", "03783", "44147", "30839", "22591", "28180", "42030", "18045"],
+  "train": ["07199", "07287", "20501", "22672"],
+  "test": ["17469", "39056", "45674", "48787"]
+}

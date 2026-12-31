@@ -663,3 +663,46 @@ class RunRecordChecks(unittest.TestCase):
                 audit(root,dict(args,capo_variant='B'))
             with self.assertRaises(ValueError):
                 audit(root,dict(args,evolution_interval='2'))
+
+class ReleaseEvidenceChecks(unittest.TestCase):
+    def test_status_edit_rejected(self):
+        import json,tempfile
+        from pathlib import Path
+        from scripts.check_split import check
+        from scripts.replay_split import INDEX,encode
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest=json.loads(INDEX.read_bytes())["manifest"]
+            manifest.update(status="verified",unresolved=[])
+            (Path(tmp)/"manifest.json").write_bytes(encode(manifest))
+            with self.assertRaisesRegex(ValueError,"unexpected manifest"):
+                check(tmp)
+
+    def test_reference_identity_required(self):
+        import json,tempfile
+        from pathlib import Path
+        from scripts.check_split import LOCK,validate_references
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"eval").mkdir()
+            (root/"blended").mkdir()
+            items=[]
+            for task,count in [("MBPP",500),("HumanEval",164),("KodCode",750)]:
+                rows=[dict(source_id=k,task="coding") for k in range(count)]
+                if task=="KodCode":
+                    (root/"blended"/"train.json").write_text(json.dumps(rows[:600]))
+                    (root/"blended"/"test.json").write_text(json.dumps(rows[600:]))
+                else:
+                    (root/"eval"/(task+".json")).write_text(json.dumps(rows))
+                items.extend(dict(task=task,source_id=i,status="passed") for i in range(count))
+            path=root/"references-linux.json"
+            def write(results,manifest=LOCK):
+                path.write_text(json.dumps(dict(results=results,backend="linux",manifest=manifest)))
+            write(items)
+            self.assertEqual(len(validate_references(root)),64)
+            for bad in [items[:-1],items[:-1]+[items[0]],items[:-1]+[dict(items[-1],status="failed")]]:
+                write(bad)
+                with self.assertRaises(ValueError):
+                    validate_references(root)
+            write(items,"prior")
+            with self.assertRaises(ValueError):
+                validate_references(root)

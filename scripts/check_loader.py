@@ -30,6 +30,7 @@ def check_loader(root):
         datasets[split]=dataset
     dataset=datasets["train"]
     orders=set()
+    hashes={}
     for seed in (42,43,44):
         sampler=ResumableRandomSampler(dataset,32,seed=seed)
         loader=DataLoader(dataset,batch_size=32,sampler=sampler,drop_last=True)
@@ -45,7 +46,9 @@ def check_loader(root):
                 raise ValueError("failed resume")
             for idx in order[:max(0,200-epoch*62)*32]:
                 h.update(hashlib.sha256(dataset[idx]["prompt"].encode()).digest())
+        hashes[str(seed)]=h.hexdigest()
         print(seed,h.hexdigest())
+    return hashes
 
 
 if __name__=="__main__":
