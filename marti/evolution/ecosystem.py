@@ -52,6 +52,8 @@ class EvolutionaryEcosystem:
         """
         self.strategy = strategy
         self.args = args
+        from collections import deque
+        self.coverage_window = deque(maxlen=3)
         self.populations_config = populations_config
         self.tokenizer = tokenizer
 
@@ -173,9 +175,14 @@ class EvolutionaryEcosystem:
         print(f"[Evolution] Populations: {list(agent_list_by_pop.keys())}")
 
         # Step 3: Natural selection per population
-        selected_by_pop = self.selector.select_per_population(
-            agent_list, agent_list_by_pop, fitness_scores
-        )
+        if getattr(self.args, "capo_variant", "original") in ("A","B"):
+            from marti.capo import survivors
+            if self.merger.weight_strategy != "fitness_proportional":
+                raise ValueError("marginal contribution weighting required")
+            selected_by_pop = survivors(self.coverage_window, agent_list_by_pop)
+        else:
+            selected_by_pop = self.selector.select_per_population(
+                agent_list, agent_list_by_pop, fitness_scores)
         for pop_name, selected in selected_by_pop.items():
             names = [(aid, f"{score:.4f}") for aid, _, score in selected]
             print(f"[Evolution] {pop_name} selected: {names}")

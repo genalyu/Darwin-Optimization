@@ -86,3 +86,5 @@ agents:
   - agent-5:
       population: group1
       pretrain: ${default_agent.pretrain}
+
+capo_variant: original

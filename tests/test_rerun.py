@@ -82,3 +82,48 @@ class Checks(unittest.TestCase):
         self.assertEqual(ids.tolist(),[[0,4,8,9],[3,4,7,0]])
         self.assertEqual(action.tolist(),[[True,True],[True,False]])
         self.assertEqual(attention.tolist(),[[0,1,1,1],[1,1,1,0]])
+
+    def test_complementary(self):
+        from marti.capo import modulate
+        r = torch.zeros(2,6,6,requires_grad=True)
+        with torch.no_grad():
+            r[:,0,0] = 1
+            r[1,5,:] = 1
+        for mode in ('A','B'):
+            y = modulate(r,mode)
+            self.assertFalse(y.requires_grad)
+            self.assertFalse(y[:,1:].any())
+            scale = 1 if mode=='A' else 5**.5/6 + 1e-8
+            self.assertAlmostEqual(float(y[0,0,0]),2.5/scale)
+            self.assertAlmostEqual(float(y[1,0,0]),5/6/scale)
+            self.assertAlmostEqual(float(y[0,0,1]),-.5/scale)
+
+    def test_cross_rank_variants(self):
+        from marti.capo import modulate
+        r=torch.randint(2,(32,6,6))
+        for mode in ('A','B'):
+            ranks=[[[NS(labels=col.flatten(),task_ids=torch.arange(8).repeat_interleave(6).tolist())]
+                    for col in part.unbind(1)] for part in r.chunk(4)]
+            counts=assign(ranks,6,6,mode)
+            torch.testing.assert_close(counts,r.sum(-1))
+            actual=torch.cat([torch.stack([a[0].CAPO_advantage.view(8,6) for a in rank],1) for rank in ranks])
+            y=modulate(r,mode)
+            torch.testing.assert_close(actual,(y/(y.std(unbiased=False)+1e-8)).float())
+
+    def test_selection_and_merge(self):
+        import runpy
+        from pathlib import Path
+        from marti.capo import survivors
+        merger=runpy.run_path(str(Path(__file__).resolve().parents[1]/'marti/evolution/model_merge.py'))['ModelMerger'](NS(model_merge_method='slerp'))
+        pops={k:[(i,NS(adapter_state={'w':torch.tensor([float(i)])})) for i in group]
+              for k,group in enumerate(([0,1,2],[3,4,5]))}
+        step={i:torch.zeros(32,dtype=torch.long) for i in range(6)}
+        step[0][:12]=6
+        step[1][:11]=6
+        step[2][12:16]=6
+        result=survivors([step]*3,pops)
+        self.assertEqual([i for i,_,_ in result[0]],[0,2])
+        self.assertEqual([i for i,_,_ in result[1]],[3,4])
+        self.assertEqual(merger._compute_weights(result[0]),[.75,.25])
+        self.assertEqual(merger._compute_weights(result[1]),[.5,.5])
+        self.assertAlmostEqual(merger.merge_per_population(result)[0]['w'].item(),.5)

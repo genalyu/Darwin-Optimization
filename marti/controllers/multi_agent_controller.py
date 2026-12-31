@@ -651,7 +651,12 @@ class MultiAgentController(BaseController):
 
     def _compute_CAPO_advantages(self, shards):
         from marti.capo import assign
-        assign(shards, self.args.n_samples_per_prompt, self.num_agents)
+        variant = getattr(self.args, "capo_variant", "original")
+        counts = assign(shards, self.args.n_samples_per_prompt, self.num_agents, variant)
+        if variant != "original" and self.evolution is not None:
+            if counts.shape != (32,6):
+                raise ValueError("expected 32 complete rollout questions")
+            self.evolution.coverage_window.append({a.agent_id: col for a,col in zip(self.agent_list,counts.T)})
 
     def compute_average_rewards(self, all_samples):
         all_rewards = []
@@ -797,7 +802,7 @@ class MultiAgentController(BaseController):
         # Phase 2: Compute CAPO advantages (needs all agents' samples)
         # Restructure: {agent_id: {"sample": [batch1, batch2, ...]}} →
         #              [[agent_0_batches], [agent_1_batches], ...]
-        agent_ids = list(all_agent_results.keys())
+        agent_ids = [a.agent_id for a in self.agent_list]
         shared_data = []
         for agent_id in agent_ids:
             result = all_agent_results[agent_id]

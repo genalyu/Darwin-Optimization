@@ -48,6 +48,7 @@ else
 fi
 
 python3 -m marti.cli.commands.train --config-name CAPO_evo \
+    capo_variant="${CAPO_VARIANT:-original}" \
     advantage_estimator="CAPO" \
     agent_workflow="parallel" \
     workflow_version=old \
