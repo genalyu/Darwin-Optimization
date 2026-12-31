@@ -122,13 +122,14 @@ class ActorPPOTrainer(PPOTrainer):
                 collective.init_collective_group(world_size=world_size, rank=0, backend=backend, group_name=actor_name)
                 self._model_update_group = actor_name
 
-            self._model_update_group = init_process_group(
-                backend=backend,
-                init_method=f"tcp://{master_address}:{master_port}",
-                world_size=world_size,
-                rank=0,
-                group_name=actor_name,
-            )
+            else:
+                self._model_update_group = init_process_group(
+                    backend=backend,
+                    init_method=f"tcp://{master_address}:{master_port}",
+                    world_size=world_size,
+                    rank=0,
+                    group_name=actor_name,
+                )
 
             ray.get(refs)
 
@@ -409,6 +410,7 @@ class ActorModelRayActor(BasePPORole):
         actor = Actor(
             pretrain,
             use_flash_attention_2=strategy.args.flash_attn,
+            use_sdpa=getattr(strategy.args, "use_sdpa", False),
             bf16=strategy.args.bf16,
             load_in_4bit=strategy.args.load_in_4bit,
             lora_rank=strategy.args.lora_rank,
@@ -423,6 +425,7 @@ class ActorModelRayActor(BasePPORole):
             ema_model = Actor(
                 pretrain,
                 use_flash_attention_2=strategy.args.flash_attn,
+                use_sdpa=getattr(strategy.args, "use_sdpa", False),
                 bf16=strategy.args.bf16,
                 load_in_4bit=strategy.args.load_in_4bit,
                 ds_config=strategy.get_ds_eval_config(offload=True),

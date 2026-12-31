@@ -127,7 +127,7 @@ python3 -m marti.cli.commands.train --config-name CAPO_evo \
     default_agent.gamma=1.0 \
     default_agent.zero_stage=${ZERO_STAGE} \
     default_agent.bf16=True \
-    default_agent.flash_attn=True \
+    default_agent.flash_attn=False +default_agent.use_sdpa=True \
     default_agent.actor_learning_rate=1e-6 \
     default_agent.critic_pretrain=null \
     default_agent.init_kl_coef=0.01 \

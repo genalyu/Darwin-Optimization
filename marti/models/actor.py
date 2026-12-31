@@ -34,13 +34,16 @@ class Actor(nn.Module):
         ds_config=None,
         device_map=None,
         packing_samples=False,
+        use_sdpa=False,
         **kwargs,
     ) -> None:
         super().__init__()
 
         self.packing_samples = packing_samples
         if isinstance(pretrain_or_model, str):
-            attn_implementation = "flash_attention_2" if use_flash_attention_2 else "eager"
+            if use_sdpa and (use_flash_attention_2 or packing_samples):
+                raise ValueError("SDPA requires unpacked samples and flash_attention_2 disabled")
+            attn_implementation = "flash_attention_2" if use_flash_attention_2 else ("sdpa" if use_sdpa else "eager")
 
             # Note: dschf is defined in function scope to avoid global effects
             # https://huggingface.co/docs/transformers/deepspeed#non-trainer-deepspeed-integration

@@ -11,7 +11,7 @@ from marti.adapter_checkpoint import verify_adapter
 from peft import get_peft_model_state_dict
 
 
-def check(tied):
+def check(tied, use_sdpa=False):
     torch.manual_seed(42)
     config = Qwen3_5Config(
         tie_word_embeddings=tied,
@@ -25,7 +25,9 @@ def check(tied):
     with TemporaryDirectory() as folder:
         base = Qwen3_5ForConditionalGeneration(config).eval()
         base.save_pretrained(folder)
-        actor = Actor(folder, bf16=False, lora_rank=4, lora_alpha=8, target_modules="all-linear")
+        actor = Actor(folder, use_sdpa=use_sdpa, bf16=False, lora_rank=4, lora_alpha=8, target_modules="all-linear")
+        if use_sdpa and actor.model.config._attn_implementation != "sdpa":
+            raise RuntimeError("requested SDPA was not enabled")
         tokens = torch.arange(1,17).reshape(2,8)
         mask = torch.ones_like(tokens)
         with torch.no_grad():
@@ -42,9 +44,10 @@ def check(tied):
         target = Path(folder)/"adapter"
         actor.model.save_pretrained(target,save_embedding_layers=False)
         verify_adapter(target,get_peft_model_state_dict(actor.model,save_embedding_layers=False))
-        print("tied",tied,"adapter tensors",len(trainable))
+        print("tied",tied,"sdpa",use_sdpa,"adapter tensors",len(trainable))
 
 
 if __name__=="__main__":
     for tied in (True,False):
         check(tied)
+        check(tied, use_sdpa=True)

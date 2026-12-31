@@ -3,7 +3,6 @@ from typing import Optional, Union
 import deepspeed
 import torch
 import torch.nn as nn
-from flash_attn.utils.distributed import all_gather
 from peft import LoraConfig, get_peft_model
 from peft.tuners.lora import LoraLayer
 from transformers import AutoConfig, AutoModel, BitsAndBytesConfig
@@ -199,6 +198,7 @@ def _get_reward_model(base_pretrained_model, base_llm_model, value_head_prefix="
 
             if self.packing_samples:
                 if ring_attn_group is not None:
+                    from flash_attn.utils.distributed import all_gather
                     reward = all_gather(values, ring_attn_group).reshape(1, -1)
                 else:
                     reward = values
