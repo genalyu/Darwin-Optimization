@@ -193,6 +193,9 @@ class EvolutionaryEcosystem:
             self.trajectory_collector.correct_threshold if self.trajectory_collector.require_correct else -float("inf"))
         print(f"[Evolution] Collected {len(best_trajectories)} best trajectories")
 
+        if getattr(self.args, "rollout_limit", None) == 9 and not best_trajectories:
+            raise RuntimeError("cycle check requires SFT trajectories")
+
         # Step 5: Per-population evolution
         for pop_name, pop_config in self.populations_config.items():
             b = pop_config.get("agents_per_population", 2)
@@ -200,8 +203,7 @@ class EvolutionaryEcosystem:
             pop_agents = agent_list_by_pop.get(pop_name, [])
 
             if not selected:
-                print(f"[Evolution] {pop_name}: No selected agents, skipping")
-                continue
+                raise RuntimeError(f"{pop_name}: no survivors")
 
             # 5a: Model merge
             merged_weights = self.merger.merge_per_population(
@@ -210,8 +212,7 @@ class EvolutionaryEcosystem:
             pop_merged = merged_weights.get(pop_name)
 
             if pop_merged is None:
-                print(f"[Evolution] {pop_name}: Merge failed, skipping reproduction")
-                continue
+                raise RuntimeError(f"{pop_name}: merge failed")
 
             fisher = None
             if (self.perturber.noise_scaling == "approx_fisher" or

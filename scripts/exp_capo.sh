@@ -15,11 +15,13 @@ if cfg['model_type'] not in ('qwen3_5','qwen3_5_text'):
     raise ValueError('unexpected architecture')
 PYMODEL
 STATUS=$(python3 scripts/check_split.py "$DATA_DIR")
-LIMIT=200
-if [[ "$STATUS" != verified ]]; then
-    [[ "${SMOKE_ONLY:-0}" == 1 ]] || { echo "Unverified inputs: smoke tests only"; exit 2; }
-fi
-if [[ "${SMOKE_ONLY:-0}" == 1 ]]; then LIMIT=2; fi
+case "${SMOKE_ONLY:-0}" in
+    0) [[ "$STATUS" == verified ]] || { echo "Unverified inputs: smoke tests only"; exit 2; }
+       LIMIT=200 ;;
+    1) LIMIT=2 ;;
+    cycle) LIMIT=9 ;; # one reproduction at step 8, then update the offspring
+    *) echo "Invalid SMOKE_ONLY"; exit 2 ;;
+esac
 python3 -c 'from marti.verifiers.verify_coding import sandbox; sandbox()'
 NUM_GPUS=$(python3 -c 'import torch; print(torch.cuda.device_count())')
 case "$NUM_GPUS" in 2|4|8) ;; *) echo "Need 2, 4 or 8 visible GPUs"; exit 2 ;; esac

@@ -856,7 +856,7 @@ class MultiAgentController(BaseController):
         import json
         from marti.scoring import six_scores
         inputs = eval_dataset.get_all_prompts()
-        if getattr(self.args, "rollout_limit", 200) <= 2:
+        if getattr(self.args, "rollout_limit", 200) in (2, 9):
             inputs = inputs[:8]
         prompts = self.list_of_dicts_to_dict_of_lists(inputs)
         output = Path(self.args.save_path) / "evaluation" / f"step-{steps}"
@@ -1091,6 +1091,13 @@ class MultiAgentController(BaseController):
                 steps = steps + 1
             if steps > getattr(args, "rollout_limit", float("inf")):
                 break
+
+        if getattr(args, "rollout_limit", None) in (2, 9):
+            if steps != args.rollout_limit + 1:
+                raise RuntimeError("incomplete debug run")
+            if args.rollout_limit == 9 and (self.evolution is None or self.evolution.evolution_step != 1):
+                raise RuntimeError("expected one evolution cycle")
+            self.save_logs(args, steps - 1, self.evaluate_tasks(steps - 1), None)
 
         if self._wandb is not None:
             self._wandb.finish()
