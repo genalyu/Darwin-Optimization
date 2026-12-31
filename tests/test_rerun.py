@@ -569,3 +569,13 @@ class ScalingChecks(unittest.TestCase):
             cfg.capo_variant="B"
             with self.assertRaises(ValueError):
                 configure_layout(cfg)
+
+class PairedChecks(unittest.TestCase):
+    def test_fixed_seed_paired_deltas(self):
+        from scripts.paired_results import paired, summary
+        import numpy as np
+        values = np.zeros((2,3,7,2))
+        values[1,0] = [1,.5]
+        metrics = summary(*paired(values,np.random.default_rng(42),129))
+        self.assertEqual(metrics["any6"]["delta_by_seed"],[1,0,0])
+        np.testing.assert_allclose(metrics["mean1"]["question_ci95"],[1/6,1/6])
