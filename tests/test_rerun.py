@@ -418,3 +418,24 @@ class AblationChecks(unittest.TestCase):
         self.assertNotIn("foo",str(record))
         with self.assertRaises(ValueError):
             rollout_record(["foo","bar"],[[batch]],["a"],42,1,3)
+
+class AuditSelection(unittest.TestCase):
+    def test_independent_coverage_difference(self):
+        from marti.capo import survivors
+        from scripts.check_pair import IDS,compare,reconstruct
+        populations = {f"pop_{i}":[(aid,None) for aid in IDS[i*3:i*3+3]] for i in range(2)}
+        gen = torch.Generator().manual_seed(43)
+        for r in [torch.zeros(96,6,dtype=torch.long),torch.full((96,6),6),
+                  *(torch.randint(7,(96,6),generator=gen) for _ in range(12))]:
+            history=[dict(zip(IDS,step.T)) for step in r.split(32)]
+            selected=survivors(history,populations)
+            actual={}
+            for name,group in selected.items():
+                scores=[s for _,_,s in group]
+                actual[name]=dict(selected=[aid for aid,_,_ in group],scores=scores,
+                                  weights=[s/sum(scores) if sum(scores) else .5 for s in scores])
+            want=reconstruct(r.tolist())
+            compare(want,actual)
+            actual["pop_0"]["weights"][0]+=.01
+            with self.assertRaises(ValueError):
+                compare(want,actual)
