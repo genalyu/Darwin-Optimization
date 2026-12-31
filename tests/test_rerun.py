@@ -331,3 +331,18 @@ class BenchmarkChecks(unittest.TestCase):
                     path.write_text("\n".join(bad))
                     with self.assertRaises(ValueError):
                         read()
+
+class SyncChecks(unittest.TestCase):
+    def test_text_only(self):
+        from marti.models.vllm.wrapper import load_actor_weight
+        received = []
+        text = NS(config=NS(model_type="qwen3_5_text"),
+                  load_weights=lambda weights: received.extend(weights) or {"fused"})
+        model = NS(language_model=text,load_weights=lambda weights:self.fail())
+        key = "model.layers.0.linear_attn.in_proj_z.weight"
+        weight = torch.ones(1)
+        load_actor_weight(model,key,weight)
+        self.assertEqual(received, [(key,weight)])
+        text.load_weights = lambda weights: set()
+        with self.assertRaises(RuntimeError):
+            load_actor_weight(model,key,weight)

@@ -301,6 +301,13 @@ class ActorPPOTrainer(PPOTrainer):
                 raise RuntimeError("missing LoRA projections")
         params = [(n,p) for n,p in model.named_parameters() if not (is_lora and "lora_" in n)]
 
+        if is_lora and model.config.model_type == "qwen3_5_text" and not self.args.vllm_enable_sleep:
+            # Both engines start from the same frozen checkpoint. Keep the
+            # original mixed-precision GDN parameters intact across swaps.
+            params = [(n,p) for n,p in params if id(p) in layers]
+            if len(params) != len(layers):
+                raise RuntimeError("incomplete adapter projection mapping")
+
         def _broadcast_param(param, vllm_name, count, num_params):
             use_ray = getattr(self.args, "vllm_sync_with_ray", False)
             # Fire all vllm engines for broadcast

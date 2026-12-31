@@ -17,6 +17,17 @@ def get_bundle_indices(placement_group, index, length):
 
 # Import nothing at the beginning of code
 # Reference: https://github.com/OpenRLHF/OpenRLHF/issues/741#issuecomment-2746555598
+def load_actor_weight(model, name, weight):
+    # Actor uses the text-only HF state dict. The multimodal loader expects
+    # checkpoint prefixes and would remap or ignore these keys.
+    text = getattr(model, "language_model", None)
+    if text is not None and getattr(getattr(text, "config", None), "model_type", "") == "qwen3_5_text":
+        model = text
+    loaded = model.load_weights(weights=[(name, weight)])
+    if loaded is not None and not loaded:
+        raise RuntimeError(f"vLLM skipped actor weight: {name}")
+
+
 class WorkerWrap:
     def init_process_group(self, master_address, master_port, rank_offset, world_size, group_name, backend="nccl", use_ray=False):
         import torch
@@ -58,8 +69,6 @@ class WorkerWrap:
         import torch
 
         """Broadcast weight to all vllm workers from source rank 0 (actor model)"""
-        if torch.distributed.get_rank() == 0:
-            print(f"update weight: {name}, dtype: {dtype}, shape: {shape}")
 
         assert dtype == self.model_config.dtype, f"mismatch dtype: src {dtype}, dst {self.model_config.dtype}"
         weight = torch.empty(shape, dtype=dtype, device="cuda")
@@ -71,7 +80,7 @@ class WorkerWrap:
         else:
             torch.distributed.broadcast(weight, 0, group=self._model_update_group)
 
-        self.model_runner.model.load_weights(weights=[(name, weight)])
+        load_actor_weight(self.model_runner.model, name, weight)
 
         del weight
         # TODO: should we empty cache if all weights have updated?
@@ -82,8 +91,6 @@ class WorkerWrap:
         import torch
         from marti.helpers.common import get_physical_gpu_id
 
-        if torch.distributed.get_rank() == 0:
-            print(f"update weight: {name}, dtype: {dtype}, shape: {shape}")
 
         assert dtype == self.model_config.dtype, f"mismatch dtype: src {dtype}, dst {self.model_config.dtype}"
 
@@ -95,5 +102,5 @@ class WorkerWrap:
         # in case two processes have different CUDA_VISIBLE_DEVICES
         list_args[6] = device_id
         weight = func(*list_args)
-        self.model_runner.model.load_weights(weights=[(name, weight)])
+        load_actor_weight(self.model_runner.model, name, weight)
         torch.cuda.synchronize()
