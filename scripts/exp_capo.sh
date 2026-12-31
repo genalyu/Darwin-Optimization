@@ -14,6 +14,8 @@ cfg=json.loads((Path(sys.argv[1])/'config.json').read_text())
 if cfg['model_type'] not in ('qwen3_5','qwen3_5_text'):
     raise ValueError('unexpected architecture')
 PYMODEL
+: "${MODEL_SIZE:?Set MODEL_SIZE to 4 or 9}"
+python3 scripts/qwen_files.py "$MODEL_SIZE" "$MODEL_DIR"
 STATUS=$(python3 scripts/check_split.py "$DATA_DIR")
 case "${SMOKE_ONLY:-0}" in
     0) [[ "$STATUS" == verified ]] || { echo "Unverified inputs: smoke tests only"; exit 2; }

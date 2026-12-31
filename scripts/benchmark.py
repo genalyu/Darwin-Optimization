@@ -156,6 +156,7 @@ def main():
     p.add_argument("output",type=Path,nargs="?")
     p.add_argument("--seed",type=int,choices=[42,43,44],default=42)
     p.add_argument("--model")
+    p.add_argument("--model-size",choices=("4","9"))
     p.add_argument("--adapters",type=Path,nargs="+")
     p.add_argument("--scaling-checkpoint",type=Path)
     p.add_argument("--layout", type=int, nargs=2, metavar=("POPULATIONS", "WIDTH"))
@@ -184,8 +185,12 @@ def main():
         n = len(args.adapters or []) or 1
         if not args.model or n not in (1,3,6) or len(set(a.resolve() for a in args.adapters or [])) != len(args.adapters or []):
             p.error("provide base model and zero, one, three or six distinct ordered adapters")
+        from scripts.qwen_files import MODELS,prepare
+        if not args.model_size:
+            p.error("generation requires --model-size 4 or 9")
+        prepare(Path(args.model),args.model_size)
         import uuid
-        meta = dict(layout=args.layout,uuid=uuid.uuid4().hex,seed=args.seed,policies=n,model=args.model,manifest=fingerprint,smoke=args.smoke,
+        meta = dict(model_revision=MODELS[args.model_size]["revision"],layout=args.layout,uuid=uuid.uuid4().hex,seed=args.seed,policies=n,model=args.model,manifest=fingerprint,smoke=args.smoke,
                     adapters=[str(a.resolve()) for a in args.adapters or []],tp=args.tp,
                     adapter_sha256=[hashlib.sha256((a/"adapter_model.safetensors").read_bytes()).hexdigest()
                                     for a in args.adapters or []],

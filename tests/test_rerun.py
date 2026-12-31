@@ -579,3 +579,33 @@ class PairedChecks(unittest.TestCase):
         metrics = summary(*paired(values,np.random.default_rng(42),129))
         self.assertEqual(metrics["any6"]["delta_by_seed"],[1,0,0])
         np.testing.assert_allclose(metrics["mean1"]["question_ci95"],[1/6,1/6])
+
+class VersionedInputChecks(unittest.TestCase):
+    def test_retry_after(self):
+        from scripts.pinned_source import rate_delay
+        from unittest.mock import patch
+        self.assertEqual(rate_delay("170",0),170)
+        self.assertEqual(rate_delay(None,2),240)
+        self.assertEqual(rate_delay("garbage",0),60)
+        with patch("scripts.pinned_source.time.time",return_value=0):
+            self.assertEqual(rate_delay("Thu, 01 Jan 1970 00:03:00 GMT",0),180)
+
+    def test_weight_digests(self):
+        import hashlib
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.qwen_files import verify, MODELS
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"tiny"
+            path.write_bytes(b"abc")
+            for spec in (dict(size=3,sha256=hashlib.sha256(b"abc").hexdigest()),
+                         dict(size=3,git_blob=hashlib.sha1(b"blob 3\0abc").hexdigest())):
+                path.write_bytes(b"abc")
+                verify(path,spec)
+                path.write_bytes(b"xyz")
+                with self.assertRaises(ValueError):
+                    verify(path,spec)
+        for size,count in (("4",2),("9",4)):
+            shards=[v for k,v in MODELS[size]["files"].items() if k.endswith(".safetensors")]
+            self.assertEqual(len(shards),count)
+            self.assertTrue(all(len(row["sha256"])==64 for row in shards))

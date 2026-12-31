@@ -9,6 +9,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.benchmark import TASKS, digest, identity
 from scripts.check_split import check
+from scripts.qwen_files import MODELS
 
 
 def read_run(folder, meta, task, rows):
@@ -58,9 +59,12 @@ def compare(root, folders):
     fingerprint = digest((root/"manifest.json").read_text())
     if len({m["uuid"] for m in metadata}) != 6:
         raise ValueError("reused evaluation")
+    revision = metadata[0]["model_revision"]
+    if revision not in {m["revision"] for m in MODELS.values()}:
+        raise ValueError("unknown model revision")
     for seed,m in zip([42,43,44]*2,metadata):
         if (m["seed"] != seed or m["smoke"] or m["manifest"] != fingerprint
-                or m["policies"] not in (1,3,6) or m["model"] != metadata[0]["model"]
+                or m["policies"] not in (1,3,6) or m["model_revision"] != revision
                 or (m["temperature"],m["top_p"],m["max_tokens"],m["thinking"]) != (.7,.95,4096,False)):
             raise ValueError("unmatched evaluation conditions")
     rng = np.random.default_rng(42)

@@ -4,7 +4,20 @@ from http.client import HTTPException
 import os
 from pathlib import Path
 import tempfile
+from email.utils import parsedate_to_datetime
+import time
 from urllib.request import urlopen
+
+
+def rate_delay(value, attempt):
+    try:
+        delay = int(value)
+    except (TypeError, ValueError):
+        try:
+            delay = parsedate_to_datetime(value).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            delay = 0
+    return max(delay, min(600, 60 * 2**attempt))
 
 
 def fetch_pinned(url, path, expected):
@@ -28,7 +41,13 @@ def fetch_pinned(url, path, expected):
         owner,repo,rev,name=url.split("/",3)[-1].split("/",3)
         if len(rev)==40:
             urls.append(f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{rev}/{name}")
-    for attempt, target in enumerate(urls*2):
+    cooldown = {}
+    targets = urls * (5 if path.suffix==".parquet" else 2)
+    for attempt, target in enumerate(targets):
+        remaining = cooldown.get(target,0) - time.monotonic()
+        if remaining > 0:
+            print("waiting on source", path.name, round(remaining), flush=True)
+            time.sleep(remaining)
         with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
             tmp = Path(f.name)
         try:
@@ -38,7 +57,9 @@ def fetch_pinned(url, path, expected):
             return path
         except (HTTPException,OSError,ValueError) as exc:
             print("source retry",path.name,attempt,type(exc).__name__,getattr(exc,"code",0),flush=True)
-            if attempt+1 == len(urls)*2:
+            if getattr(exc,"code",0) == 429:
+                cooldown[target] = time.monotonic()+rate_delay(exc.headers.get("Retry-After"),attempt//len(urls))
+            if attempt+1 == len(targets):
                 raise
         finally:
             tmp.unlink(missing_ok=True)
