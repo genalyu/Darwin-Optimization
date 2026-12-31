@@ -5,7 +5,7 @@
 # Each agent does (r - mean) / std across k=4 responses
 # Usage: bash scripts/exp_grpo.sh [extra_overrides]
 # =============================================================
-set -x
+set +x
 
 EXTRA_OVERRIDES="$@"
 
@@ -26,7 +26,7 @@ PRETRAIN_POP_A="/mnt/user/model/qwen2.5-7b-instruct"
 PRETRAIN_POP_B="/mnt/user/model/llama-3-8b-instruct"
 
 WANDB_MODE="offline"
-WANDB_KEY="input_your_wandb_key"
+WANDB_KEY=""
 WANDB_PATH="${ROOT_DIR}/saves/${EXPERIMENT}"
 PROMPT_MAX_LEN=8192
 GENERATE_MAX_LEN=4096
@@ -108,7 +108,7 @@ ray job submit --address="http://localhost:8265" \
     label_key="answer" \
     extra_eval_dir="${ROOT_DIR}/datasets/separated" \
     extra_eval_tasks=["math","coding","science"] \
-    use_wandb=True \
+    use_wandb=False \
     wandb_mode="${WANDB_MODE}" \
     wandb_key="${WANDB_KEY}" \
     wandb_path="${WANDB_PATH}" \

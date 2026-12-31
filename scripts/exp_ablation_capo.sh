@@ -13,7 +13,7 @@ PROMPT_DATA="json@${ROOT_DIR}/datasets/blended"
 PRETRAIN_POP_A="/mnt/user/model/qwen2.5-7b-instruct"
 PRETRAIN_POP_B="/mnt/user/model/llama-3-8b-instruct"
 WANDB_MODE="offline"
-WANDB_KEY="input_your_wandb_key"
+WANDB_KEY=""
 PROMPT_MAX_LEN=8192
 GENERATE_MAX_LEN=4096
 
@@ -110,7 +110,7 @@ run_variant() {
         label_key="answer" \
         extra_eval_dir="${ROOT_DIR}/datasets/separated" \
         extra_eval_tasks=["math","coding","science"] \
-        use_wandb=True \
+        use_wandb=False \
         wandb_mode="${WANDB_MODE}" \
         wandb_key="${WANDB_KEY}" \
         wandb_path="${WANDB_PATH}" \

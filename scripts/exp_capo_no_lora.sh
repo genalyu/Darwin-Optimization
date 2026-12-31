@@ -4,7 +4,7 @@
 # Shared engines swap full model weights per agent (slower than LoRA)
 # Usage: bash scripts/exp_capo_no_lora.sh [extra_overrides]
 # =============================================================
-set -x
+set +x
 
 EXTRA_OVERRIDES="$@"
 
@@ -37,8 +37,8 @@ LOG_PATH="/root/autodl-tmp/saves/${EXPERIMENT}/run.log"
 PRETRAIN_POP_A="/root/autodl-tmp/models/qwen2.5_3b"
 PRETRAIN_POP_B="/root/autodl-tmp/models/llama3.2_3b"
 
-WANDB_MODE="online"
-WANDB_KEY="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"
+WANDB_MODE="disabled"
+WANDB_KEY=""
 WANDB_PATH="/root/autodl-tmp/saves/${EXPERIMENT}"
 PROMPT_MAX_LEN=4096
 GENERATE_MAX_LEN=4096
@@ -149,7 +149,7 @@ ray job submit --address="http://localhost:8265" \
     label_key="answer" \
     extra_eval_dir="${ROOT_DIR}/datasets/separated" \
     extra_eval_tasks=["math","coding","science"] \
-    use_wandb=True \
+    use_wandb=False \
     wandb_mode="${WANDB_MODE}" \
     wandb_key="${WANDB_KEY}" \
     wandb_path="${WANDB_PATH}" \
