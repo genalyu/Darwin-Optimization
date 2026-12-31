@@ -70,7 +70,6 @@ class EvolutionaryEcosystem:
         self.reward_history = defaultdict(list)  # {agent_id: [reward_per_step]}
         self.experience_history = []  # Recent experiences for trajectory collection
         self.evolution_step = 0
-        self.fisher_accum = {}  # {param_name: EMA of grad²} for approx_fisher
 
         # Save directory
         self.save_dir = getattr(args, "evolution_save_dir", "./ckpt/evolution")
@@ -214,26 +213,19 @@ class EvolutionaryEcosystem:
                 print(f"[Evolution] {pop_name}: Merge failed, skipping reproduction")
                 continue
 
-            # 5b: Update Fisher information (for approx_fisher noise scaling)
-            if getattr(self.args, "perturbation_noise_scaling", "param_std") == "approx_fisher":
-                try:
-                    if selected:
-                        top_agent_id, top_agent, _ = selected[0]
-                        if top_agent.actor_model_group is not None:
-                            top_worker = top_agent.actor_model_group._actor_handlers[0]
-                            model_ref = top_worker.get_actor_model.remote()
-                            import ray as _ray
-                            model = _ray.get(model_ref)
-                            self.fisher_accum = self.perturber.update_fisher(
-                                self.fisher_accum, model
-                            )
-                            print(f"[Evolution] {pop_name}: Updated Fisher from {top_agent_id}")
-                except Exception as e:
-                    print(f"[Evolution] {pop_name}: Fisher update failed, using fallback: {e}")
+            fisher = None
+            if (self.perturber.noise_scaling == "approx_fisher" or
+                    self.perturber.layer_selection == "top_k_layers"):
+                import ray
+                aid, parent, _ = max(selected, key=lambda item: item[2])
+                worker = parent.actor_model_group._actor_handlers[0]
+                fisher = ray.get(worker.sensitivity_snapshot.remote(aid))
+                if fisher.keys() != pop_merged.keys():
+                    raise RuntimeError("parent sensitivity and merged adapter keys differ")
 
             # 5c: Gaussian perturbation + reproduction
             offspring = self.perturber.reproduce(
-                pop_merged, fisher_accum=self.fisher_accum
+                pop_merged, fisher_accum=fisher
             )
             print(f"[Evolution] {pop_name}: Generated {len(offspring)} offspring")
 

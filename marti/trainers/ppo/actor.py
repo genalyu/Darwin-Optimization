@@ -617,18 +617,29 @@ class ActorModelRayActor(BasePPORole):
         elif hasattr(self, '_broadcast_to_vllm'):
             self._broadcast_to_vllm()
 
-    def begin_policy(self, aid, weights):
+    def begin_policy(self, aid, weights, decay=None):
         from marti.optimizer_slots import PolicySlots
         if not hasattr(self, "policy_slots"):
             self.policy_slots = PolicySlots(self.actor.model, self.actor_scheduler)
         self.load_adapter(weights)
         self.policy_slots.begin(aid)
+        self.trainer.sensitivity = None
+        if decay is not None:
+            from marti.sensitivity import Sensitivity
+            if not hasattr(self, "sensitivities"):
+                self.sensitivities = {}
+            self.trainer.sensitivity = self.sensitivities.setdefault(aid, Sensitivity(decay))
+
+    def sensitivity_snapshot(self, aid):
+        return self.sensitivities[aid].snapshot()
 
     def finish_policy(self, aid):
+        self.trainer.sensitivity = None
         self.policy_slots.finish(aid)
         return self.save_adapter()
 
     def reset_policy(self, aid):
+        getattr(self, "sensitivities", {}).pop(aid, None)
         self.policy_slots.reset(aid)
 
     def load_adapter(self, adapter_state_dict):

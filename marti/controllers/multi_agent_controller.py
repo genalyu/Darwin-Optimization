@@ -749,7 +749,10 @@ class MultiAgentController(BaseController):
                 continue
 
             workers = shared_actor._actor_handlers
-            ray.get([w.begin_policy.remote(agent.agent_id, agent.adapter_state) for w in workers])
+            capture = (self.args.perturbation_noise_scaling == "approx_fisher" or
+                       self.args.perturbation_layer_selection == "top_k_layers")
+            decay = self.args.perturbation_fisher_decay if capture else None
+            ray.get([w.begin_policy.remote(agent.agent_id, agent.adapter_state, decay) for w in workers])
 
             # Train — use async_fit_actor_model to dispatch to ALL ranks
             # (ZeRO-3 requires all ranks to participate in forward/backward)

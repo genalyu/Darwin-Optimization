@@ -233,3 +233,43 @@ class Checks(unittest.TestCase):
             value=merged_weight(base,layer)
             self.assertFalse(torch.equal(value,base))
         self.assertTrue(torch.equal(base,original))
+
+class FisherChecks(unittest.TestCase):
+    def test_boundary_and_ema(self):
+        from marti.sensitivity import Sensitivity
+        a, b = Sensitivity(.95), Sensitivity(.95)
+        p = torch.nn.Parameter(torch.ones(2))
+        engine = NS(global_rank=0, module=NS(named_parameters=lambda: [('lora_A.default.weight', p)]),
+                    is_gradient_accumulation_boundary=lambda: False)
+        a.capture(engine, lambda _: self.fail())
+        with self.assertRaises(RuntimeError):
+            a.snapshot()
+        engine.is_gradient_accumulation_boundary = lambda: True
+        a.capture(engine, lambda _: torch.tensor([2., -4.]))
+        snap = a.snapshot()
+        a.capture(engine, lambda _: torch.tensor([0., 2.]))
+        torch.testing.assert_close(snap['lora_A.weight'], torch.tensor([.2,.8]))
+        torch.testing.assert_close(a.snapshot()['lora_A.weight'], torch.tensor([.19,.96]))
+        with self.assertRaises(RuntimeError):
+            b.capture(engine, lambda _: None)
+        self.assertEqual(b.steps, 0)
+
+    def test_mutation(self):
+        import runpy
+        cls = runpy.run_path('marti/evolution/perturbation.py')['GaussianPerturber']
+        m = cls(NS(perturbation_noise_scaling='approx_fisher'))
+        weights = {'a': torch.tensor([-2.,2.])}
+        v = {'a': torch.tensor([1.,4.])}
+        scales = m._compute_noise_scales(weights, ['a'], v)
+        torch.testing.assert_close(scales['a'], torch.tensor([8/3,4/3]))
+        children = m.reproduce(weights,v)
+        self.assertTrue(torch.equal(children[0]['a'], weights['a']))
+        with self.assertRaises(RuntimeError):
+            m.reproduce(weights,{})
+        with self.assertRaises(ValueError):
+            m.reproduce(weights,{'a':torch.tensor([float('nan'),1.])})
+        m.layer_selection = 'top_k_layers'
+        m.top_k = 1
+        keys = ['m.layers.0.q.weight','m.layers.1.q.weight']
+        self.assertEqual(m._select_layers(dict.fromkeys(keys, weights['a']),
+                         dict(zip(keys,[v['a'],v['a']/2]))), keys[1:])

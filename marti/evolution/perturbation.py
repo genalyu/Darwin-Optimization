@@ -38,7 +38,8 @@ class GaussianPerturber:
         self.layer_selection = getattr(args, "perturbation_layer_selection", "all")
         self.noise_scaling = getattr(args, "perturbation_noise_scaling", "param_std")
         self.top_k = getattr(args, "perturbation_top_k", 10)
-        self.fisher_decay = getattr(args, "perturbation_fisher_decay", 0.9)
+        if self.noise_scaling not in {"uniform", "param_std", "approx_fisher"}:
+            raise ValueError("unknown mutation scale")
 
         assert len(self.noise_levels) > 0, "gaussian_noise_levels must not be empty"
         assert self.noise_levels[0] == 0.0, (
@@ -63,7 +64,7 @@ class GaussianPerturber:
             offspring[0] is always an exact copy (noise=0).
         """
         # Step 1: Select which parameters to perturb
-        selected_keys = self._select_layers(merged_weights)
+        selected_keys = self._select_layers(merged_weights, fisher_accum)
 
         # Step 2: Compute noise scale for each selected parameter
         noise_scales = self._compute_noise_scales(
@@ -90,7 +91,7 @@ class GaussianPerturber:
     # ===== Dimension 1: Layer Selection =====
 
     def _select_layers(
-        self, state_dict: Dict[str, torch.Tensor]
+        self, state_dict: Dict[str, torch.Tensor], fisher=None
     ) -> List[str]:
         """Select which parameter names to perturb."""
         if self.layer_selection == "all":
@@ -98,7 +99,7 @@ class GaussianPerturber:
         elif self.layer_selection == "skip_infra":
             return self._select_skip_infra(state_dict)
         elif self.layer_selection == "top_k_layers":
-            return self._select_top_k_layers(state_dict)
+            return self._select_top_k_layers(state_dict, fisher)
         elif self.layer_selection == "deep_only":
             return self._select_deep_only(state_dict)
         else:
@@ -122,21 +123,9 @@ class GaussianPerturber:
                 selected.append(name)
         return selected
 
-    def _select_top_k_layers(
-        self, state_dict: Dict[str, torch.Tensor]
-    ) -> List[str]:
-        """
-        Select the k least gradient-sensitive layers.
-        Sensitivity ≈ param.std() as proxy (no Fisher available at this point).
-        Less sensitive layers are safer to perturb.
-        """
-        # Compute per-tensor sensitivity (std as proxy)
-        sensitivities = []
-        for name, param in state_dict.items():
-            # Extract layer name (group params by layer)
-            layer_name = self._extract_layer_name(name)
-            std_val = param.float().std().item() if param.numel() > 1 else 0.0
-            sensitivities.append((layer_name, std_val))
+    def _select_top_k_layers(self, state_dict, fisher):
+        sensitivities = [(self._extract_layer_name(k), fisher[k].float().mean().item())
+                         for k in state_dict]
 
         # Group by layer and average sensitivity
         layer_sens = {}
@@ -211,27 +200,16 @@ class GaussianPerturber:
                     scales[name] = 1.0
 
             elif self.noise_scaling == "approx_fisher":
-                if fisher_accum is not None and name in fisher_accum:
-                    fisher_val = fisher_accum[name]
-                    # noise ∝ 1/√F
-                    inv_sqrt_fisher = 1.0 / (torch.sqrt(fisher_val.float()) + 1e-8)
-                    scales[name] = inv_sqrt_fisher
-                else:
-                    # Fallback to param_std if no Fisher data
-                    if param.numel() > 1:
-                        scales[name] = param.float().std().item()
-                    else:
-                        scales[name] = 1.0
+                if fisher_accum is None or name not in fisher_accum:
+                    raise RuntimeError(f"missing sensitivity for {name}")
+                v = fisher_accum[name].float()
+                if v.shape != param.shape or not torch.isfinite(v).all() or (v < 0).any():
+                    raise ValueError(f"invalid sensitivity for {name}")
+                q = (v + 1e-8).rsqrt()
+                scales[name] = param.float().std(unbiased=False) * (q / q.mean())
 
             elif self.noise_scaling == "uniform":
                 scales[name] = 1.0
-
-            else:
-                # Default: param_std
-                if param.numel() > 1:
-                    scales[name] = param.float().std().item()
-                else:
-                    scales[name] = 1.0
 
         return scales
 
@@ -254,31 +232,3 @@ class GaussianPerturber:
         if match:
             return int(match.group(1))
         return None
-
-    def update_fisher(
-        self,
-        fisher_accum: Dict[str, torch.Tensor],
-        model,
-    ) -> Dict[str, torch.Tensor]:
-        """
-        Update Fisher accumulation with current gradients.
-        Called after each training step's backward().
-
-        Args:
-            fisher_accum: existing EMA of squared gradients
-            model: the actor model (with .grad populated from backward)
-
-        Returns:
-            Updated fisher_accum
-        """
-        decay = self.fisher_decay
-
-        for name, param in model.named_parameters():
-            if param.grad is not None:
-                grad_sq = param.grad.data.float().pow(2)
-                if name in fisher_accum:
-                    fisher_accum[name] = decay * fisher_accum[name] + (1 - decay) * grad_sq
-                else:
-                    fisher_accum[name] = grad_sq.clone()
-
-        return fisher_accum
