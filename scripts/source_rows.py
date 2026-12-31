@@ -147,7 +147,8 @@ def science_evaluation(cache,legacy,hashes):
     import re
     import zipfile
     sci=[]
-    for filename,expected in SCI_LOCK.items():
+    def download(filename):
+        expected=SCI_LOCK[filename]
         path=cache/filename
         if filename=='gpqa.zip':
             url=GH+'idavidrein/gpqa/56686c06f5e19865c153de0fdb11be3890014df7/dataset.zip'
@@ -156,10 +157,14 @@ def science_evaluation(cache,legacy,hashes):
         data=fetch_pinned(url,path,expected).read_bytes()
         if hashlib.sha256(data).hexdigest()!=expected:
             raise ValueError(filename)
+        return url,data
+    with ThreadPoolExecutor(4) as pool:
+        fetched=list(pool.map(download,SCI_LOCK))
+    for (filename,expected),(url,data) in zip(SCI_LOCK.items(),fetched):
         hashes[url]=expected
         if filename=='gpqa.zip':
             # Public research dataset. Use the release password supplied by its authors.
-            with zipfile.ZipFile(path) as z:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
                 raw=z.read('dataset/gpqa_main.csv',pwd=b'deserted-untie-orchid')
             main=list(csv.DictReader(io.StringIO(raw.decode())))
             continue
