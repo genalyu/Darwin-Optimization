@@ -549,3 +549,23 @@ class MergeChecks(unittest.TestCase):
             merger.capture_initial(agents)
         with self.assertRaises(ValueError):
             cls(NS(model_merge_method="ties")).capture_initial(agents)
+
+class ScalingChecks(unittest.TestCase):
+    def test_scaling(self):
+        from types import SimpleNamespace
+        from marti.scaling import LAYOUTS, configure_layout, evaluation_slots
+        for p,n in LAYOUTS:
+            cfg = SimpleNamespace(population_count=p, agents_per_population=n,
+                capo_variant="original", evolution_mode="full", evolution_enabled=True,
+                default_agent=SimpleNamespace(pretrain="model"))
+            self.assertEqual(evaluation_slots(p,n),(0,1,2,n,n+1,n+2))
+            if (p,n)==(2,3):
+                continue
+            configure_layout(cfg)
+            self.assertEqual(len(cfg.agents),p*n)
+            self.assertEqual(cfg.gaussian_noise_levels,([0,.01,.02]*2)[:n])
+            for i,agent in enumerate(cfg.agents):
+                self.assertEqual(agent[f"agent-{i}"]["population"], f"group{i//n}")
+            cfg.capo_variant="B"
+            with self.assertRaises(ValueError):
+                configure_layout(cfg)

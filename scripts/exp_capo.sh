@@ -24,8 +24,12 @@ case "${SMOKE_ONLY:-0}" in
 esac
 python3 -c 'from marti.verifiers.verify_coding import sandbox; sandbox()'
 NUM_GPUS=$(python3 -c 'import torch; print(torch.cuda.device_count())')
-case "$NUM_GPUS" in 2|4|8) ;; *) echo "Need 2, 4 or 8 visible GPUs"; exit 2 ;; esac
-GPU_PER_POPULATION=$((NUM_GPUS / 2))
+P=${POPULATION_COUNT:-2}
+N=${AGENTS_PER_POPULATION:-3}
+case "$P/$N" in 2/3|2/4|2/5|2/6|3/3|4/3) ;; *) exit 2 ;; esac
+(( NUM_GPUS <= 8 && NUM_GPUS % P == 0 )) || exit 2
+GPU_PER_POPULATION=$((NUM_GPUS / P))
+case "$GPU_PER_POPULATION" in 1|2|4) ;; *) exit 2 ;; esac
 mkdir -p "$RUN_DIR"
 SAVE_PATH="$RUN_DIR/save"
 CKPT_PATH="$SAVE_PATH/ckpt"
@@ -72,6 +76,7 @@ case "$MODE" in
     *) echo "Invalid evolution mode"; exit 2 ;;
 esac
 python3 -m marti.cli.commands.train --config-name CAPO_evo \
+    population_count="$P" agents_per_population="$N" \
     model_merge_method="$MERGE" \
     perturbation_layer_selection="$LAYERS" \
     perturbation_noise_scaling="$SCALE" \

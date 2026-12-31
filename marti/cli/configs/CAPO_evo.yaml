@@ -98,3 +98,6 @@ actor_warmup_updates: 10
 actor_scheduler: cosine
 sum_actions: true
 ties_density: 0.2
+
+population_count: 2
+agents_per_population: 3

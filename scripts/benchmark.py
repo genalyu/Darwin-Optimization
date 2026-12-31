@@ -157,6 +157,8 @@ def main():
     p.add_argument("--seed",type=int,choices=[42,43,44],default=42)
     p.add_argument("--model")
     p.add_argument("--adapters",type=Path,nargs="+")
+    p.add_argument("--scaling-checkpoint",type=Path)
+    p.add_argument("--layout", type=int, nargs=2, metavar=("POPULATIONS", "WIDTH"))
     p.add_argument("--tp",type=int,default=1)
     p.add_argument("--smoke",action="store_true")
     args = p.parse_args()
@@ -170,11 +172,20 @@ def main():
     config = args.output/"benchmark.json"
     fingerprint = digest((args.data/"manifest.json").read_text())
     if args.action=="generate":
+        if args.layout or args.scaling_checkpoint:
+            from marti.scaling import evaluation_slots
+            if not args.layout or not args.scaling_checkpoint or args.adapters:
+                p.error("use --layout P N with --scaling-checkpoint alone")
+            slots = evaluation_slots(*args.layout)
+            expected = {f"agent-{i}" for i in range(args.layout[0]*args.layout[1])}
+            if {a.name for a in args.scaling_checkpoint.glob("agent-*") if a.is_dir()} != expected:
+                p.error("checkpoint does not match layout")
+            args.adapters = [args.scaling_checkpoint/f"agent-{i}" for i in slots]
         n = len(args.adapters or []) or 1
         if not args.model or n not in (1,3,6) or len(set(a.resolve() for a in args.adapters or [])) != len(args.adapters or []):
             p.error("provide base model and zero, one, three or six distinct ordered adapters")
         import uuid
-        meta = dict(uuid=uuid.uuid4().hex,seed=args.seed,policies=n,model=args.model,manifest=fingerprint,smoke=args.smoke,
+        meta = dict(layout=args.layout,uuid=uuid.uuid4().hex,seed=args.seed,policies=n,model=args.model,manifest=fingerprint,smoke=args.smoke,
                     adapters=[str(a.resolve()) for a in args.adapters or []],tp=args.tp,
                     adapter_sha256=[hashlib.sha256((a/"adapter_model.safetensors").read_bytes()).hexdigest()
                                     for a in args.adapters or []],

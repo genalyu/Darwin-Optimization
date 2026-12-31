@@ -84,6 +84,9 @@ def train(cfg: DictConfig):
         if key not in _top_keys:
             cfg[key] = value
 
+    if "population_count" in cfg:
+        from marti.scaling import configure_layout
+        configure_layout(cfg)
     _rationalize_config(cfg)
     _validate_config(cfg)
     print("Configuration validated")

@@ -880,7 +880,12 @@ class MultiAgentController(BaseController):
         output = Path(self.args.save_path) / "evaluation" / f"step-{steps}"
         output.mkdir(exist_ok=True, parents=True)
         columns = []
-        for agent in self.agent_list:
+        agents = self.agent_list
+        if hasattr(self.args, "population_count"):
+            from marti.scaling import evaluation_slots
+            slots = evaluation_slots(self.args.population_count, self.args.agents_per_population)
+            agents = [self.agent_list[i] for i in slots]
+        for agent in agents:
             workers = agent.actor_model_group._actor_handlers
             ray.get([w.load_adapter.remote(agent.adapter_state) for w in workers])
             ray.get([w.broadcast_to_vllm.remote() for w in workers])
