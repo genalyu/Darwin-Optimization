@@ -10,7 +10,6 @@ from vllm import SamplingParams
 
 from marti.models.model_utils import process_sequences
 from marti.helpers.logging import init_logger
-from marti.verifiers.auto_verify import auto_verify
 
 from marti.helpers.common import to, pin_memory
 
@@ -173,6 +172,7 @@ class BaseWorld(ABC):
     @torch.no_grad()
     def evaluate_samples(self, eval_data: Union[List[str], dict]):
         args = self.strategy.args
+        from marti.verifiers.auto_verify import auto_verify
         sampling_params = SamplingParams(
             temperature=self.shared_generate_kwargs.get("eval_temperature", 0.6),
             top_p=self.shared_generate_kwargs.get("top_p", 1.0),
@@ -222,6 +222,7 @@ class BaseWorld(ABC):
 
         args = self.strategy.args
 
+        from marti.verifiers.auto_verify import auto_verify
         sampling_params = SamplingParams(
             temperature=self.shared_generate_kwargs.get("temperature", 1.0),
             top_p=self.shared_generate_kwargs.get("top_p", 1.0),

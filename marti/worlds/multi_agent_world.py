@@ -6,16 +6,9 @@ from vllm import SamplingParams
 
 from marti.helpers.logging import init_logger
 from marti.models.model_utils import process_sequences
-from marti.agents.multi_agent import MAGraph, get_kwargs
 from marti.worlds.base_world import BaseWorld, Samples
 from marti.worlds.workflows.base import MultiAgentWorkflow
-from marti.worlds.workflows.chain import MultiAgentChain
-from marti.worlds.workflows.debate import MultiAgentDebate
-from marti.worlds.workflows.mixture import MultiAgentMixture
-from marti.worlds.workflows.comas import CoMASEnvironment
-from marti.worlds.workflows.parallel import MultiAgentParallel
 from marti.verifiers.auto_reward_alloc import MultiAgentRewardAllocation
-from marti.verifiers.comas_reward import CoMASReward
 
 logger = init_logger(__name__)
 
@@ -42,19 +35,21 @@ class MultiAgentWorld(BaseWorld):
             self.reward_alloc_eval = MultiAgentRewardAllocation()
 
         elif self.args.agent_workflow == "comas":
+            from marti.verifiers.comas_reward import CoMASReward
             self.reward_alloc = CoMASReward()
             self.reward_alloc_eval = CoMASReward()
 
     def _build_multi_world(self, world_agents, sampling_params):
-        self.name2workflow = {
-            "multi-agents-debate": MultiAgentDebate,
-            "chain-of-agents": MultiAgentChain,
-            "mixture-of-agents": MultiAgentMixture,
-            "comas": CoMASEnvironment,
-            "parallel": MultiAgentParallel,
-        }
         if self.args.workflow_version == "old":
-            self.workflow_class = self.name2workflow[self.args.agent_workflow]
+            from importlib import import_module
+            module, name = {
+                "multi-agents-debate": ("debate","MultiAgentDebate"),
+                "chain-of-agents": ("chain","MultiAgentChain"),
+                "mixture-of-agents": ("mixture","MultiAgentMixture"),
+                "comas": ("comas","CoMASEnvironment"),
+                "parallel": ("parallel","MultiAgentParallel"),
+            }[self.args.agent_workflow]
+            self.workflow_class = getattr(import_module("marti.worlds.workflows."+module),name)
             workflow_kwargs = dict(self.workflow_args)
             group_game: MultiAgentWorkflow = self.workflow_class(
                 agent_list=world_agents,
@@ -62,6 +57,7 @@ class MultiAgentWorld(BaseWorld):
                 **workflow_kwargs)
             group_args = {}
         elif self.args.workflow_version == "new":
+            from marti.agents.multi_agent import MAGraph, get_kwargs
             self.workflow_class = MAGraph
             kwargs = get_kwargs(self.args)
             group_game = MAGraph(
