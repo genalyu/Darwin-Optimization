@@ -3,7 +3,10 @@ import gzip
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
-from urllib.request import urlopen
+if __package__:
+    from .pinned_source import fetch_pinned
+else:
+    from pinned_source import fetch_pinned
 
 GH = 'https://raw.githubusercontent.com/'
 HF = 'https://huggingface.co/datasets/'
@@ -41,7 +44,7 @@ def sources(cache):
     def read(name):
         url=URLS[name]
         path=cache/name
-        data=path.read_bytes() if path.exists() else urlopen(url,timeout=60).read()
+        data=fetch_pinned(url,path,SHA256[name]).read_bytes()
         sha=hashlib.sha256(data).hexdigest()
         if sha != SHA256[name]:
             raise ValueError('source checksum mismatch: '+name)
@@ -50,8 +53,6 @@ def sources(cache):
         else:
             raw=gzip.decompress(data) if url.endswith('.gz') else data
             rows=[json.loads(line) for line in raw.splitlines() if line.strip()]
-        if not path.exists():
-            path.write_bytes(data)
         return rows,sha
     with ThreadPoolExecutor(5) as pool:
         return dict(zip(URLS,pool.map(read,URLS)))
@@ -151,12 +152,10 @@ def science_evaluation(cache,legacy,hashes):
             url=GH+'idavidrein/gpqa/56686c06f5e19865c153de0fdb11be3890014df7/dataset.zip'
         else:
             url=GH+'mandyyyyii/scibench/e14e0ca3d3db0f02928a18d435b9c3d15656a7c5/dataset/original/'+filename[4:]
-        data=path.read_bytes() if path.exists() else urlopen(url,timeout=45).read()
+        data=fetch_pinned(url,path,expected).read_bytes()
         if hashlib.sha256(data).hexdigest()!=expected:
             raise ValueError(filename)
         hashes[url]=expected
-        if not path.exists():
-            path.write_bytes(data)
         if filename=='gpqa.zip':
             # Public research dataset. Use the release password supplied by its authors.
             with zipfile.ZipFile(path) as z:

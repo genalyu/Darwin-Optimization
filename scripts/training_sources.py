@@ -1,12 +1,13 @@
 """Match legacy prompts to upstream train records before split selection."""
 import ast
-import hashlib
 import json
 import re
-import shutil
 from collections import defaultdict
 from decimal import Decimal
-from urllib.request import urlopen
+if __package__:
+    from .pinned_source import fetch_pinned
+else:
+    from pinned_source import fetch_pinned
 
 import pyarrow.parquet as pq
 
@@ -37,18 +38,7 @@ LOCK['train-00000-of-00001.parquet']='e55a8e985e18e378e4cee9059442e94ed3e8d0f628
 def fetch(cache,name):
     path=cache/name
     url=(WEB if name.endswith('00001.parquet') else KOD)+name
-    tmp=path.with_suffix('.part')
-    if not path.exists():
-        with urlopen(url,timeout=120) as src, tmp.open('wb') as dest:
-            shutil.copyfileobj(src,dest)
-    sha=hashlib.sha256()
-    with (path if path.exists() else tmp).open('rb') as f:
-        for chunk in iter(lambda:f.read(1<<20),b''):
-            sha.update(chunk)
-    if sha.hexdigest()!=LOCK[name]:
-        raise ValueError('source checksum mismatch '+name)
-    if not path.exists():
-        tmp.rename(path)
+    fetch_pinned(url,path,LOCK[name])
     return path,url
 
 
