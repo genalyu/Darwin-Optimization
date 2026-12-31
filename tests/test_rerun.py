@@ -146,3 +146,28 @@ class Checks(unittest.TestCase):
         self.assertIs(verify_answer,verify_coding.verify_answer)
         with patch.object(verify_coding,'sandbox',side_effect=RuntimeError),self.assertRaises(RuntimeError):
             verify_answer('```python\npass\n```','assert True')
+
+    def test_split_similarity(self):
+        from scripts.audit_split import screen
+        items=[dict(id='1',prompt='A long enough example question 25?\n\nFunction signature: def fn(x):')]
+        held={'test':dict(body='A long enough example question 26?')}
+        self.assertEqual(screen(items, held)[0][:2],('1','test'))
+        self.assertEqual(screen(items,{'other':dict(body='unrelated')}),[])
+
+    def test_science_reference(self):
+        from scripts.training_sources import verified_science
+        r=dict(prompt='Problem\n\nThe unit of the answer should be "cm".',answer='0.025')
+        ref=dict(category='Physics',answer='2.5e-2 cm')
+        self.assertTrue(verified_science(r,ref))
+        self.assertFalse(verified_science(r,dict(ref,answer='2.5e-2 m')))
+        self.assertFalse(verified_science(r,dict(ref,answer='-2.5e-2 cm')))
+
+    def test_code_reference(self):
+        from scripts.training_sources import verified_code
+        tests='def test_f():\n    assert f(1)==1'
+        ref=dict(gpt_difficulty='hard',test_info=[dict(function_declaration='def f(x):')],
+                 test='from solution import f\n'+tests)
+        r=dict(answer=tests+'\ntest_f()')
+        self.assertTrue(verified_code(r,ref))
+        self.assertFalse(verified_code(r,dict(ref,gpt_difficulty='easy')))
+        self.assertFalse(verified_code(dict(answer=tests+'\nother()'),ref))

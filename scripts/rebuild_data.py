@@ -46,18 +46,24 @@ def build(out):
     train=read('datasets/blended/train.json')
     dev=read('datasets/blended/test.json')
     for r in dev:
-        held[norm(r['prompt'])]=r['id']
+        held[norm(r['prompt'].partition('Your code should pass the following unit tests:')[0].partition('The unit of the answer should be')[0])]=r['id']
     if __package__:
-        from .source_rows import sources as fetch_sources, evaluation, math_index, math_match, URLS
+        from .source_rows import sources as fetch_sources, evaluation, math_index, math_match, URLS, science_evaluation
     else:
-        from source_rows import sources as fetch_sources, evaluation, math_index, math_match, URLS
+        from source_rows import sources as fetch_sources, evaluation, math_index, math_match, URLS, science_evaluation
     raw=fetch_sources(out/'raw')
     sources_map={URLS[k]:v[1] for k,v in raw.items()}
     upstream=evaluation(raw)
+    upstream.update(science_evaluation(out/'raw', read('maslab/datasets/GPQA.json'), sources_map))
+    if __package__:
+        from .training_sources import match_train
+    else:
+        from training_sources import match_train
+    match_train(out/'raw',train,sources_map)
     math=math_index(raw)
     benchmarks={}
     for name in EVAL:
-        rows=upstream[name] if name in upstream else read('maslab/datasets/'+name+'.json')
+        rows=upstream[name]
         if not rows or len(rows)>500:
             raise ValueError(name)
         for i,r in enumerate(rows):
@@ -78,13 +84,15 @@ def build(out):
         raise ValueError('duplicate id')
     groups=collections.defaultdict(list)
     for r in train:
-        groups[norm(r['prompt'])].append(r)
+        groups[norm(r['prompt'].partition('\n\nFunction signature:')[0].partition('The unit of the answer should be')[0])].append(r)
     pool=collections.defaultdict(list)
     for key,rows in groups.items():
         for r in rows:
             reason=invalid(r)
             if r['task']=='math' and not math_match(math,r):
                 reason='unmatched_math'
+            if r['task']!='math' and not r.get('source_id'):
+                reason='unmatched_'+r['task']
             if key in held:
                 reason='held:'+held[key]
             elif len(rows)>1:
@@ -95,11 +103,23 @@ def build(out):
                 excluded[r['id']]=reason
             else:
                 pool[r['task']].append(r)
+    if __package__:
+        from .audit_split import screen
+    else:
+        from audit_split import screen
+    reference={r['id']:r for r in dev}
+    for name,rows in benchmarks.items():
+        reference.update({f"{name}:{r['source_id']}":r for r in rows})
+    near=screen([r for rows in pool.values() for r in rows],reference)
+    for rid,uid,score in near:
+        excluded.setdefault(rid,'near:'+uid)
+    for task in pool:
+        pool[task]=[r for r in pool[task] if r['id'] not in excluded]
     rank=lambda r:digest(('split-v1:'+r['id']).encode())
     selected=[]
     for task,(_,n) in TASKS.items():
         if len(pool[task])<n:
-            raise ValueError(task)
+            raise ValueError((task,len(pool[task]),collections.Counter(x.split(':')[0] for x in excluded.values())))
         selected.extend(sorted(pool[task],key=rank)[:n])
     selected.sort(key=rank)
     out.mkdir(parents=True,exist_ok=True)
@@ -114,8 +134,8 @@ def build(out):
     meta=dict(upstream=sources_map,inputs=sources,outputs=hashes,excluded=excluded,eval_counts=counts,
               train_counts=collections.Counter(r['task'] for r in selected),
               eligible={k:len(v) for k,v in pool.items()},status='candidate',
-              unresolved=['KodCode difficulty','WebInstruct provenance','GPQA and SciBench order and split','semantic leakage','gold correctness'])
-    print(save(out/'manifest.json',meta),meta['train_counts'],counts,collections.Counter(excluded.values()))
+              lexical_screen=dict(n=9,jaccard=0.5,flagged_pairs=near),unresolved=['gold correctness review','runtime scoring validation'])
+    print(save(out/'manifest.json',meta),meta['train_counts'],counts,collections.Counter(x.split(':')[0] for x in excluded.values()))
 
 
 if __name__=='__main__':

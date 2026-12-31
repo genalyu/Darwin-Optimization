@@ -120,3 +120,78 @@ def math_match(index,r):
         return False
     r.update(source_id=f'{subject}/train/{i}',level=record['level'])
     return True
+
+
+SCI_LOCK = {
+    "sci_atkins.json": "d2dd481ade7a3a2c6a108e2539bddaf2df83ecb5ef4021f04f520d55ec51f5ac",
+    "sci_calculus.json": "69779c85d33afe2bf17d6f2a0cb7ccbb172e609cc21c3e86b17e1c21eb9fb2c6",
+    "sci_chemmc.json": "134baf281dc7636fd01729b7f3b52465a44ea55fec5cb00e76a5fe809da520a0",
+    "sci_class.json": "113f73bf829e73ed4ab7ccb97a3a8cc50531075ebdb13e5421d62230a96e239a",
+    "sci_diff.json": "009547bcb646c7c88532908b9c3a689f02af66233869ea6e35c2d7c676478565",
+    "sci_fund.json": "d6b90173970bfa5ed04355c77731c5a28921a0224a0fb7240817f6cb18ea3790",
+    "sci_matter.json": "641291cb3d62b18bd73daa1f62988733d039f4df940f77f46052e92ac284ea94",
+    "sci_quan.json": "a3c4f483b5dd7ce162d3d95610bb56614b5003ecba80f450c79755811176e4f1",
+    "sci_stat.json": "a0f84cf8fbb94512174e4ecddb5a7bfa2b6ce7ddde0094c70d886a51a003dcfb",
+    "sci_thermo.json": "723e550d350dbb13644bf72eda5f19a5d8978aa5abd1c779399051618604494b",
+    "gpqa.zip": "461ae7329f15a3e35f8184d2dac24b990f34fdf12f366ca4062d8e6638cd08dc"
+}
+
+
+def science_evaluation(cache,legacy,hashes):
+    """GPQA Main file order. SciBench has one file per textbook, sorted by basename."""
+    import csv
+    import io
+    import math
+    import re
+    import zipfile
+    sci=[]
+    for filename,expected in SCI_LOCK.items():
+        path=cache/filename
+        if filename=='gpqa.zip':
+            url=GH+'idavidrein/gpqa/56686c06f5e19865c153de0fdb11be3890014df7/dataset.zip'
+        else:
+            url=GH+'mandyyyyii/scibench/e14e0ca3d3db0f02928a18d435b9c3d15656a7c5/dataset/original/'+filename[4:]
+        data=path.read_bytes() if path.exists() else urlopen(url,timeout=45).read()
+        if hashlib.sha256(data).hexdigest()!=expected:
+            raise ValueError(filename)
+        hashes[url]=expected
+        if not path.exists():
+            path.write_bytes(data)
+        if filename=='gpqa.zip':
+            # Public research dataset. Use the release password supplied by its authors.
+            with zipfile.ZipFile(path) as z:
+                raw=z.read('dataset/gpqa_main.csv',pwd=b'deserted-untie-orchid')
+            main=list(csv.DictReader(io.StringIO(raw.decode())))
+            continue
+        for i,r in enumerate(json.loads(data)):
+            if len(sci)>=500:
+                break
+            body=r['problem_text'].strip()
+            unit=r['unit'].strip()
+            query=body+(' The unit of the answer should be '+unit+'.' if unit else '')
+            query+='\n\n'+r'Provide your step-by-step solution to the problem. The final answer should be a decimal number enclosed within \boxed{}, e.g. \boxed{1}, \boxed{0.1}, or \boxed{0.01}. The unit part given in the problem should not be enclosed.'
+            answer=r['answer_number'].strip().replace('−','-').replace(',','')
+            if not math.isfinite(float(answer)):
+                raise ValueError(filename)
+            sci.append(dict(query=query,gt=answer,tag=['science'],source='SciBench',
+                            body=body,unit=unit,source_id=f'{filename[4:]}:{i}'))
+    gpqa=[]
+    compact=lambda text: ''.join(text.split())
+    lookup={compact(r['query'].rsplit('\n\n(A) ',1)[0]):r for r in legacy}
+    for i,r in enumerate(main):
+        body=r['Question'].strip()
+        old=lookup.get(compact(body))
+        if old is None:
+            matches=[q for q in legacy if compact(q['query']).startswith(compact(body))]
+            if len(matches)!=1:
+                raise ValueError(('question',i))
+            old=matches[0]
+        opts=re.split(r'\n\([ABCD]\) ',old['query'].rsplit('\n\nProvide your step-by-step',1)[0])[-4:]
+        target=[r['Correct Answer']]+[r[f'Incorrect Answer {j}'] for j in (1,2,3)]
+        if (sorted(map(compact,opts))!=sorted(map(compact,target)) or
+                compact(opts['ABCD'.index(old['gt'])])!=compact(target[0])):
+            raise ValueError(('options',i))
+        gpqa.append(dict(old,source_id=i,body=body))
+    if len(gpqa)!=448 or len(sci)!=500 or len({q['query'] for q in gpqa})!=448:
+        raise ValueError("incomplete science split")
+    return {'GPQA':gpqa,'SciBench':sci}
