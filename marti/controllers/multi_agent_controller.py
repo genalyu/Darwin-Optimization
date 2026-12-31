@@ -1063,6 +1063,10 @@ class MultiAgentController(BaseController):
                     if experiences:
                         self.evolution.record_experiences(experiences)
 
+                # === EVOLUTION: Check if evolution should trigger ===
+                if self.evolution is not None and steps % evolution_interval == 0 and steps > 0:
+                    self.run_evolution_cycle(steps)
+
                 if steps % args.eval_steps == 0:
                     logs_dict.update(self.evaluate_tasks(steps))
 
@@ -1079,10 +1083,6 @@ class MultiAgentController(BaseController):
                         ckpt_path = getattr(self.agent_list[0].agent_config, 'ckpt_path', 
                                           self.agent_list[0].agent_config.save_path)
                         self._rotate_checkpoints(ckpt_path, args.max_ckpt_num)
-
-                # === EVOLUTION: Check if evolution should trigger ===
-                if self.evolution is not None and steps % evolution_interval == 0 and steps > 0:
-                    self.run_evolution_cycle(steps)
 
                 self.save_logs(args, steps, logs_dict, perf_stats)
 

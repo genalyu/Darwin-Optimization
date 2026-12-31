@@ -273,3 +273,20 @@ class FisherChecks(unittest.TestCase):
         keys = ['m.layers.0.q.weight','m.layers.1.q.weight']
         self.assertEqual(m._select_layers(dict.fromkeys(keys, weights['a']),
                          dict(zip(keys,[v['a'],v['a']/2]))), keys[1:])
+
+class CheckpointChecks(unittest.TestCase):
+    def test_roundtrip(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from safetensors.torch import save_file
+        from marti.adapter_checkpoint import verify_adapter
+        with TemporaryDirectory() as folder:
+            expected = {'lora_A.weight': torch.ones(2, 3, dtype=torch.bfloat16)}
+            path = Path(folder)/'adapter_model.safetensors'
+            save_file(expected, str(path))
+            verify_adapter(folder, expected)
+            for bad in [torch.empty(0), torch.zeros_like(expected['lora_A.weight']),
+                        expected['lora_A.weight'].float()]:
+                save_file({'lora_A.weight': bad}, str(path))
+                with self.assertRaises(RuntimeError):
+                    verify_adapter(folder, expected)

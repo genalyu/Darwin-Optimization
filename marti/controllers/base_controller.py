@@ -73,6 +73,9 @@ class Agent:
             if self.adapter_state is not None:
                 ray.get([w.load_adapter.remote(self.adapter_state) for w in self.actor_model_group._actor_handlers])
             ray.get(self.actor_model_group.async_save_model(save_path))
+            if self.adapter_state is not None:
+                from marti.adapter_checkpoint import verify_adapter
+                verify_adapter(save_path, self.adapter_state)
             if self.agent_config.critic_pretrain and self.agent_config.save_value_network:
                 ray.get(self.critic_model_group.async_save_model(save_path))
 

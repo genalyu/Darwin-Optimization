@@ -12,7 +12,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from deepspeed.ops.adam import DeepSpeedCPUAdam, FusedAdam
-from peft import PeftModel, get_peft_model_state_dict
+from peft import PeftModel
 from torch import distributed as dist
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader
@@ -302,6 +302,17 @@ class DeepspeedStrategy(ABC):
         # save model weights for ZeRO2/3
         model_to_save = self._unwrap_model(model)
 
+        if isinstance(model_to_save, PeftModel):
+            # Save from gathered tensors, never from ZeRO placeholders.
+            trainable = [p for p in model_to_save.parameters() if p.requires_grad]
+            with deepspeed.zero.GatheredParameters(trainable, enabled=self.stage == 3):
+                if self.is_rank_0():
+                    model_to_save.save_pretrained(
+                        output_dir, safe_serialization=True, save_embedding_layers=False, **kwargs)
+                    if tokenizer is not None:
+                        tokenizer.save_pretrained(output_dir)
+            return
+
         # gather parameters
         output_state_dict = {}
         for k, v in model_to_save.named_parameters():
@@ -336,17 +347,7 @@ class DeepspeedStrategy(ABC):
                 output_state_dict_keys
             ), f"mismatch keys {output_state_dict_keys.symmetric_difference(state_dict_keys)}"
 
-            # only save peft weights https://github.com/microsoft/DeepSpeed/issues/4295
-            if isinstance(model_to_save, PeftModel):
-                model_to_save.save_pretrained(output_dir, **kwargs)
-                if self.stage == 3:
-                    torch.save(
-                        get_peft_model_state_dict(model_to_save, output_state_dict),
-                        os.path.join(output_dir, "adapter_model.bin"),
-                    )
-            else:
-                # save model
-                model_to_save.save_pretrained(output_dir, state_dict=output_state_dict, **kwargs)
+            model_to_save.save_pretrained(output_dir, state_dict=output_state_dict, **kwargs)
 
             # save config
             output_config_file = os.path.join(output_dir, "config.json")
