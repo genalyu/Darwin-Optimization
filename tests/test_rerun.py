@@ -290,3 +290,44 @@ class CheckpointChecks(unittest.TestCase):
                 save_file({'lora_A.weight': bad}, str(path))
                 with self.assertRaises(RuntimeError):
                     verify_adapter(folder, expected)
+
+class BenchmarkChecks(unittest.TestCase):
+    def test_scoring(self):
+        from scripts.benchmark import score
+        self.assertEqual(score("GPQA",r"\boxed{B}</think>\boxed{D}","D")[0],1)
+        self.assertEqual(score("MMLU",r"\boxed{B} \boxed{X}","B")[0],0)
+        self.assertEqual(score("SciBench",r"\boxed{NaN}","2")[0],0)
+        with patch("marti.verifiers.verify_coding.verify_answer",
+                   return_value={"correct":True,"status":"passed"}) as checker:
+            score("MBPP","answer",["import math","assert f(1)","assert f(2)"])
+            checker.assert_called_with("answer","import math\nassert f(1)\nassert f(2)",timeout=3.)
+            score("HumanEval","answer",{"test":"def check(f): assert f(0)","entry_point":"solve"})
+            checker.assert_called_with("answer","def check(f): assert f(0)\ncheck(solve)",timeout=3.)
+
+    def test_replay(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.benchmark import digest, identity, replay
+        rows = [dict(source_id=i,query=str(i),gt="A") for i in range(2)]
+        for n in (1,3,6):
+            meta = dict(seed=42,policies=n)
+            with TemporaryDirectory() as directory:
+                root = Path(directory)
+                for slot in range(6):
+                    path = root/f"GPQA.{slot}.jsonl"
+                    lines = []
+                    for i,r in enumerate(rows):
+                        item = identity("GPQA",r,i,slot,n,42)
+                        self.assertEqual(item["policy"],slot*n//6)
+                        item.update(answer=r"\boxed{A}" if i==slot else "",finish="stop",
+                                    run_id=digest(json.dumps(meta,sort_keys=True)))
+                        lines.append(json.dumps(item))
+                    path.write_text("\n".join(lines))
+                def read():
+                    return list(replay(root,{"GPQA":rows},meta))[0][-1]
+                self.assertEqual(read(),dict(n=2,any6=1.,mean1=1/6,deploy1=.5))
+                for bad in (lines[::-1],lines[:1],[lines[0],lines[0]], [lines[0],json.dumps(dict(json.loads(lines[1]),run_id="other"))]):
+                    path.write_text("\n".join(bad))
+                    with self.assertRaises(ValueError):
+                        read()

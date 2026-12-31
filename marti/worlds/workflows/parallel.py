@@ -3,6 +3,7 @@ from typing import List
 
 import ray
 
+from marti.prompt_templates import messages
 from marti.worlds.workflows.base import MultiAgentWorkflow
 
 
@@ -90,7 +91,7 @@ class MultiAgentParallel(MultiAgentWorkflow):
         """One agent generates responses for all problems."""
         tokenizer = agent["tokenizer"]
         llms = agent["llms"]
-        thinking_mode = agent.get("is_reasoning_model", False)
+        thinking_mode = agent.get("enable_thinking", False)
 
         # Format problem with the task-appropriate template.
         formatted = [format_problem(problem, task) for problem, task in zip(problems, tasks)]
@@ -98,11 +99,11 @@ class MultiAgentParallel(MultiAgentWorkflow):
         # Apply chat template for the agent's tokenizer.
         chat_prompts = [
             tokenizer.apply_chat_template(
-                [{"role": "user", "content": p}],
+                messages(p, task == "coding"),
                 tokenize=False,
                 add_generation_prompt=True, enable_thinking=thinking_mode,
             )
-            for p in formatted
+            for p, task in zip(formatted, tasks)
         ]
 
         # Fan out across this agent's vLLM engines.
