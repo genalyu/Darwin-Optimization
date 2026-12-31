@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import math
 from importlib.metadata import version
 import json
 from pathlib import Path
@@ -20,6 +21,27 @@ def digest(path):
         for block in iter(lambda:stream.read(4<<20),b''):
             h.update(block)
     return h.hexdigest()
+
+
+def audit_timings(folder, steps, cycles):
+    paths = folder / 'timings'
+    if {p.name for p in paths.glob('*.json')} != {f'{i:04}.json' for i in range(1, steps+1)}:
+        raise ValueError('incomplete step timings')
+    totals = {}
+    for i in range(1, steps+1):
+        row = json.loads((paths / f'{i:04}.json').read_text())
+        phases = row['phases']
+        required = {'generation_and_scoring', 'preparation', 'update'}
+        if i in cycles:
+            required.add('evolution')
+        if (row['step'] != i or set(phases) - {'validation'} != required
+                or any(type(t) not in (int, float) or not math.isfinite(t) or t <= 0
+                       for t in [row['seconds'], *phases.values()])
+                or sum(phases.values()) > row['seconds'] + 1e-6):
+            raise ValueError(f'invalid phase timing at step {i}')
+        for name, seconds in dict(total=row['seconds'], **phases).items():
+            totals[name] = totals.get(name, 0) + seconds
+    return totals
 
 
 def audit(folder, args):
@@ -57,6 +79,7 @@ def audit(folder, args):
     adapters=folder/'ckpt'/'step-final'
     hashes={agent:digest(adapters/agent/'adapter_model.safetensors') for agent in sorted(agents)}
     return dict(steps=steps, cycles=len(cycles),rollout_tokens=total,
+                phase_seconds=audit_timings(folder,steps,cycles),
                 rollout_responses=steps*32*repeats*len(agents),adapters=hashes)
 
 

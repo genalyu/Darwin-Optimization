@@ -1,3 +1,4 @@
+from time import perf_counter
 from marti.capo import population_layout, trajectories, shard_batches
 import ray
 import torch
@@ -793,6 +794,7 @@ class MultiAgentController(BaseController):
         populations = self._group_agents_by_population()
         sft_dataset = None
 
+        generation_start = perf_counter()
         # Phase 1: Generate samples — parallel across populations,
         # sequential within each population (shared vLLM engine).
         # Each population uses independent engines, so no contention.
@@ -807,6 +809,7 @@ class MultiAgentController(BaseController):
             for pop_id, fut in gen_futures.items():
                 all_agent_results.update(fut.result())
 
+        generation_end = perf_counter()
         # Phase 2: Compute CAPO advantages (needs all agents' samples)
         # Restructure: {agent_id: {"sample": [batch1, batch2, ...]}} →
         #              [[agent_0_batches], [agent_1_batches], ...]
@@ -832,6 +835,7 @@ class MultiAgentController(BaseController):
             width = next(a.actor_model_group.world_size for a in self.agent_list if a.agent_id == agent_id)
             per_agent_data[agent_id] = [ray.put(part) for part in shard_batches(shared_data[i], width)]
 
+        update_start = perf_counter()
         # Phase 3: Train — parallel across populations,
         # sequential within each population (shared DeepSpeed actor)
         with ThreadPoolExecutor(max_workers=len(populations)) as pool:
@@ -845,6 +849,10 @@ class MultiAgentController(BaseController):
                 logs_dict.update(pop_logs)
                 perf_stats.update(pop_perf)
 
+        update_end = perf_counter()
+        self._phase_seconds = dict(generation_and_scoring=generation_end-generation_start,
+                                   preparation=update_start-generation_end,
+                                   update=update_end-update_start)
         for aid, batches in zip(agent_ids, shared_data):
             logs_dict[f"{aid}/reward"] = torch.cat([b.labels for b in batches]).float().mean().item()
 
@@ -1080,6 +1088,8 @@ class MultiAgentController(BaseController):
             for rand_prompts in self.prompts_dataloader:
                 if steps > getattr(args, "rollout_limit", float("inf")):
                     break
+                step_start = perf_counter()
+                self._phase_seconds = {}
                 step_result = self.step(rand_prompts, episode, steps, pbar)
                 if step_result is None:
                     continue
@@ -1098,10 +1108,14 @@ class MultiAgentController(BaseController):
 
                 # === EVOLUTION: Check if evolution should trigger ===
                 if self.evolution is not None and steps % evolution_interval == 0 and steps > 0:
+                    evolution_start = perf_counter()
                     self.run_evolution_cycle(steps)
+                    self._phase_seconds["evolution"] = perf_counter() - evolution_start
 
                 if steps % args.eval_steps == 0:
+                    eval_start = perf_counter()
                     logs_dict.update(self.evaluate_tasks(steps))
+                    self._phase_seconds["validation"] = perf_counter() - eval_start
 
                 if steps % args.save_steps == 0:
                     folder = f"step-{steps}"
@@ -1118,6 +1132,15 @@ class MultiAgentController(BaseController):
                         self._rotate_checkpoints(ckpt_path, args.max_ckpt_num)
 
                 self.save_logs(args, steps, logs_dict, perf_stats)
+
+                if hasattr(args, "schedule_rollouts"):
+                    import json
+                    from pathlib import Path
+                    timings = Path(args.save_path) / "timings"
+                    timings.mkdir(parents=True, exist_ok=True)
+                    with (timings / f"{steps:04}.json").open("x") as stream:
+                        json.dump(dict(step=steps, seconds=perf_counter()-step_start,
+                                       phases=self._phase_seconds), stream, allow_nan=False)
 
                 pbar.set_postfix(logs_dict)
                 pbar.update()

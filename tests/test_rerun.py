@@ -646,6 +646,7 @@ class RunRecordChecks(unittest.TestCase):
             root=Path(temp)
             records=root/'rollouts'
             records.mkdir()
+            (root/'timings').mkdir()
             agents={f'agent-{i}':dict(successes=[2]*32,generated_tokens=192) for i in range(6)}
             for name in agents:
                 folder=root/'ckpt'/'step-final'/name
@@ -656,7 +657,17 @@ class RunRecordChecks(unittest.TestCase):
                     audit(root,args)
                 r=dict(step=step,seed=42,variant='A',evolution='full',repeats=6,agents=agents,prompts=['p']*32)
                 (records/f'{step:04}.json').write_text(json.dumps(r))
+                timing=dict(step=step,seconds=5,phases=dict(generation_and_scoring=2,preparation=.1,update=2))
+                path=root/'timings'/f'{step:04}.json'
+                path.write_text(json.dumps(timing))
             result=audit(root,args)
+            self.assertEqual(result['phase_seconds']['total'],10)
+            self.assertEqual(result['phase_seconds']['update'],4)
+            for invalid in (float('nan'), 3, -1):
+                path.write_text(json.dumps(dict(timing,seconds=invalid)))
+                with self.assertRaises(ValueError):
+                    audit(root,args)
+            path.write_text(json.dumps(timing))
             self.assertEqual(result['rollout_tokens'],2304)
             self.assertEqual(result['rollout_responses'],2304)
             with self.assertRaises(ValueError):
