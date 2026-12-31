@@ -32,7 +32,8 @@ case "$P/$N" in 2/3|2/4|2/5|2/6|3/3|4/3) ;; *) exit 2 ;; esac
 (( NUM_GPUS <= 8 && NUM_GPUS % P == 0 )) || exit 2
 GPU_PER_POPULATION=$((NUM_GPUS / P))
 case "$GPU_PER_POPULATION" in 1|2|4) ;; *) exit 2 ;; esac
-mkdir -p "$RUN_DIR"
+mkdir -p "$(dirname "$RUN_DIR")"
+mkdir "$RUN_DIR"
 SAVE_PATH="$RUN_DIR/save"
 CKPT_PATH="$SAVE_PATH/ckpt"
 LOG_PATH="$RUN_DIR/run.log"
@@ -77,7 +78,7 @@ case "$MODE" in
     full|random|no_mutation|no_sft|shared_sft) ;;
     *) echo "Invalid evolution mode"; exit 2 ;;
 esac
-python3 -m marti.cli.commands.train --config-name CAPO_evo \
+python3 scripts/run_record.py "$RUN_DIR" "$DATA_DIR" "$MODEL_SIZE" "$NUM_GPUS" \
     population_count="$P" agents_per_population="$N" \
     model_merge_method="$MERGE" \
     perturbation_layer_selection="$LAYERS" \

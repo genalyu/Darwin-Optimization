@@ -631,3 +631,35 @@ class ScienceReviewChecks(unittest.TestCase):
             self.assertAlmostEqual(float(pool[row]['answer']),value,delta=.05*abs(value))
         for key in ("34059","29043","03783","37660","42165","22591","30839","44147"):
             self.assertNotIn("science-webinstruct-"+key,parts["train"]|parts["test"])
+
+class RunRecordChecks(unittest.TestCase):
+    def test_reject_incomplete_or_mismatched(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scripts.run_record import audit
+        args=dict(rollout_limit='2',population_count='2',agents_per_population='3',
+                  n_samples_per_prompt='6',capo_variant='A',evolution_enabled='True',
+                  evolution_interval='8',evolution_mode='full')
+        args['default_agent.seed']='42'
+        with TemporaryDirectory() as temp:
+            root=Path(temp)
+            records=root/'rollouts'
+            records.mkdir()
+            agents={f'agent-{i}':dict(successes=[2]*32,generated_tokens=192) for i in range(6)}
+            for name in agents:
+                folder=root/'ckpt'/'step-final'/name
+                folder.mkdir(parents=True)
+                (folder/'adapter_model.safetensors').write_bytes(b'fixture')
+            for step in (1,2):
+                with self.assertRaises(ValueError):
+                    audit(root,args)
+                r=dict(step=step,seed=42,variant='A',evolution='full',repeats=6,agents=agents,prompts=['p']*32)
+                (records/f'{step:04}.json').write_text(json.dumps(r))
+            result=audit(root,args)
+            self.assertEqual(result['rollout_tokens'],2304)
+            self.assertEqual(result['rollout_responses'],2304)
+            with self.assertRaises(ValueError):
+                audit(root,dict(args,capo_variant='B'))
+            with self.assertRaises(ValueError):
+                audit(root,dict(args,evolution_interval='2'))
