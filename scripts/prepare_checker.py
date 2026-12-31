@@ -15,7 +15,8 @@ def main(target):
     if fields["Package"] != "bubblewrap" or not fields["Filename"].startswith("pool/"):
         raise ValueError("unexpected package metadata")
     package = target/"checker.deb"
-    for origin in ("https://mirrors.tuna.tsinghua.edu.cn/ubuntu/", "https://archive.ubuntu.com/ubuntu/"):
+    for origin in ("https://mirrors.cloud.tencent.com/ubuntu/", "https://mirrors.aliyun.com/ubuntu/",
+                   "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/", "https://archive.ubuntu.com/ubuntu/"):
         try:
             fetch_pinned(origin+fields["Filename"],package,fields["SHA256"])
             break

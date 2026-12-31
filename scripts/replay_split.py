@@ -47,7 +47,9 @@ def freeze(root):
     check(root)
     manifest=json.loads((root/'manifest.json').read_bytes())
     pool=originals(manifest)
-    index={'manifest':manifest}
+    math_rows=json.loads((root/'eval/MATH-500.json').read_bytes())
+    positions={r['query']:i for i,r in enumerate(json.loads((ROOT/'maslab/datasets/MATH-500.json').read_bytes()))}
+    index={'manifest':manifest,'math_order':[[positions[r['query']],r['source_id']] for r in math_rows]}
     for split in ('train','test'):
         records=[]
         for row in json.loads((root/'blended'/f'{split}.json').read_bytes()):
@@ -82,7 +84,12 @@ def replay(root,index):
             rows.append(row)
         save('dev' if split=='test' else split,f'blended/{split}.json',rows)
     cache=root/'raw'
-    raw=sources(cache,('GSM8K','HumanEval','MBPP','MATH-500','MMLU'))
+    raw=sources(cache,('GSM8K','HumanEval','MBPP','MMLU'))
+    old=json.loads((ROOT/'maslab/datasets/MATH-500.json').read_bytes())
+    if sorted(i for i,_ in index['math_order'])!=list(range(500)):
+        raise ValueError('MATH-500 permutation')
+    raw['MATH-500']=([dict(problem=old[i]['query'].rsplit(' Provide your step-by-step solution',1)[0],
+                           answer=old[i]['gt'],unique_id=uid) for i,uid in index['math_order']],None)
     benchmarks=evaluation(raw)
     legacy=json.loads((ROOT/'maslab/datasets/GPQA.json').read_bytes())
     benchmarks.update(science_evaluation(cache,legacy,{}))
