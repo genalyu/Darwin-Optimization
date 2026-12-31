@@ -8,6 +8,7 @@ Supports:
 
 All methods use the same weight strategy: uniform or fitness_proportional.
 """
+import math
 import torch
 from typing import Dict, List, Tuple, Optional
 
@@ -26,6 +27,29 @@ class ModelMerger:
         self.args = args
         self.method = getattr(args, "model_merge_method", "linear")
         self.weight_strategy = getattr(args, "model_merge_weights", "fitness_proportional")
+
+        self.anchors = {}
+        self.density = getattr(args, "ties_density", 0.2)
+        if not 0 < self.density <= 1:
+            raise ValueError("invalid TIES retention fraction")
+
+    def capture_initial(self, agents):
+        """Save the common, pre-RL LoRA origin of each population once."""
+        if self.method != "ties":
+            return
+        if self.anchors:
+            raise RuntimeError("TIES origin already captured")
+        for agent in agents:
+            pop = agent.population_id
+            state = agent.adapter_state
+            if not state:
+                raise ValueError("missing initial adapter")
+            if pop not in self.anchors:
+                self.anchors[pop] = {k:v.detach().cpu().clone() for k,v in state.items()}
+            else:
+                origin = self.anchors[pop]
+                if state.keys()!=origin.keys() or any(not torch.equal(state[k],v) for k,v in origin.items()):
+                    raise ValueError("TIES requires a common population origin")
 
     def merge_per_population(
         self,
@@ -57,7 +81,7 @@ class ModelMerger:
                 state_dicts.append(sd)
 
             weights = self._compute_weights(selected)
-            merged[pop_name] = self._merge(state_dicts, weights)
+            merged[pop_name] = self._merge(state_dicts, weights, pop_name)
 
         return merged
 
@@ -112,6 +136,7 @@ class ModelMerger:
         self,
         state_dicts: List[Dict[str, torch.Tensor]],
         weights: List[float],
+        population=None,
     ) -> Dict[str, torch.Tensor]:
         """Dispatch to the appropriate merge method."""
         if self.method == "linear":
@@ -119,7 +144,7 @@ class ModelMerger:
         elif self.method == "slerp":
             return self._slerp_merge(state_dicts, weights)
         elif self.method == "ties":
-            return self._ties_merge(state_dicts, weights)
+            return self._ties_merge(state_dicts, weights, self.anchors[population])
         else:
             raise ValueError(f"Unknown merge method: {self.method}")
 
@@ -187,55 +212,22 @@ class ModelMerger:
 
         return merged
 
-    def _ties_merge(
-        self,
-        state_dicts: List[Dict[str, torch.Tensor]],
-        weights: List[float],
-    ) -> Dict[str, torch.Tensor]:
-        """
-        TIES-Merging (Yadav et al., 2023):
-        1. Trim: keep top-k% of changes by magnitude
-        2. Elect sign: majority vote on sign
-        3. Merge: average only params agreeing with elected sign
-        """
-        base_sd = state_dicts[0]  # Use first model as base
-        trim_fraction = 0.2  # TODO: make configurable via args
-
-        # Compute deltas from base
-        deltas = []
-        for sd in state_dicts:
-            delta = {k: (sd[k] - base_sd[k]).float() for k in base_sd}
-            deltas.append(delta)
-
+    def _ties_merge(self, state_dicts, weights, origin):
+        """Per-tensor trimming, weighted sign election, then disjoint averaging."""
+        if any(sd.keys()!=origin.keys() for sd in state_dicts):
+            raise ValueError("TIES keys differ from origin")
         merged = {}
-        weight_tensor = torch.tensor(weights, dtype=torch.float32)
-
-        for key in base_sd:
-            all_deltas = torch.stack([d[key] for d in deltas])  # (N, *shape)
-
-            # Step 1: Trim small deltas
-            flat_abs = all_deltas.abs().flatten()
-            if flat_abs.numel() > 0:
-                threshold = torch.quantile(flat_abs, trim_fraction)
-            else:
-                threshold = torch.tensor(0.0)
-            trimmed = torch.where(
-                all_deltas.abs() >= threshold,
-                all_deltas,
-                torch.zeros_like(all_deltas),
-            )
-
-            # Step 2: Elect sign (majority vote)
-            signs = torch.sign(trimmed)
-            elected_sign = torch.sign(signs.sum(dim=0))
-
-            # Step 3: Merge only agreeing params
-            agree_mask = (torch.sign(trimmed) == elected_sign.unsqueeze(0)).float()
-            w = weight_tensor.view(-1, *([1] * (all_deltas.dim() - 1)))
-            weighted_sum = (trimmed * w * agree_mask).sum(dim=0)
-            weight_sum = (w * agree_mask).sum(dim=0).clamp(min=1e-12)
-            merged_delta = weighted_sum / weight_sum
-
-            merged[key] = (base_sd[key].float() + merged_delta).to(base_sd[key].dtype)
-
+        for key, base in origin.items():
+            if any(sd[key].shape!=base.shape for sd in state_dicts):
+                raise ValueError("TIES shape mismatch")
+            delta = torch.stack([(sd[key].float()-base.float()).flatten() for sd in state_dicts])
+            keep = math.ceil(self.density*delta.shape[1])
+            indices = delta.abs().topk(keep,dim=1,sorted=False).indices
+            trimmed = torch.zeros_like(delta).scatter_(1,indices,delta.gather(1,indices))
+            w = delta.new_tensor(weights)[:,None]
+            elected = (w*trimmed).sum(0).sign()
+            agree = (trimmed.sign()==elected) & (trimmed!=0)
+            mass = (w*agree).sum(0)
+            offset = (w*trimmed*agree).sum(0)/mass.clamp_min(1e-12)
+            merged[key] = (base.float()+offset.view_as(base)).to(base.dtype)
         return merged

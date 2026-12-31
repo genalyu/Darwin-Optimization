@@ -259,6 +259,10 @@ class EvolutionaryEcosystem:
                 import torch
                 generator = torch.Generator().manual_seed(mutation_seed)
                 offspring = self.perturber.reproduce(pop_merged, fisher_accum=fisher, generator=generator)
+                trace[pop_name]["mutation"] = dict(self.perturber.last_selection,
+                    scaling=self.perturber.noise_scaling,selection=self.perturber.layer_selection)
+                if fisher is not None:
+                    trace[pop_name]["sensitivity_source"] = aid
             print(f"[Evolution] {pop_name}: Generated {len(offspring)} offspring")
 
             # 5d: Population replacement (load perturbed weights into agents)
@@ -323,6 +327,8 @@ class EvolutionaryEcosystem:
             "global_step": step,
             "populations": trace,
             "mode": self.mode,
+            "merge": self.merger.method,
+            "ties_density": self.merger.density if self.merger.method=="ties" else None,
             "fitness_scores": fitness_scores,
             "reward_history": {k: list(v) for k, v in self.reward_history.items()},
         }

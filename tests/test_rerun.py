@@ -531,3 +531,21 @@ class ActorObjectiveChecks(unittest.TestCase):
         torch.testing.assert_close(torch.autograd.grad(got,x,w)[0],torch.autograd.grad(expected,x,w)[0])
         with torch.no_grad():
             torch.testing.assert_close(action_log_probs(x,y,chunk=1),expected)
+
+class MergeChecks(unittest.TestCase):
+    def test_ties_common_origin(self):
+        import runpy
+        cls=runpy.run_path("marti/evolution/model_merge.py")["ModelMerger"]
+        merger=cls(NS(model_merge_method="ties",ties_density=.5))
+        agents=[NS(population_id="p",adapter_state={"w":torch.full((4,),10.)}) for _ in range(2)]
+        merger.capture_initial(agents)
+        agents[0].adapter_state["w"].add_(torch.tensor([5.,1.,2.,4.]))
+        agents[1].adapter_state["w"].add_(torch.tensor([-3.,2.,8.,1.]))
+        selected=[("a",agents[0],1.),("b",agents[1],1.)]
+        for order in (selected,selected[::-1]):
+            actual=merger.merge_per_population({"p":order})["p"]["w"]
+            torch.testing.assert_close(actual,torch.tensor([15.,10.,18.,14.]))
+        with self.assertRaises(RuntimeError):
+            merger.capture_initial(agents)
+        with self.assertRaises(ValueError):
+            cls(NS(model_merge_method="ties")).capture_initial(agents)

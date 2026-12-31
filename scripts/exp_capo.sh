@@ -49,13 +49,19 @@ else
     VLLM_GPU_MEM=0.4
 fi
 
+MERGE="${MERGE_METHOD:-slerp}"
+LAYERS="${MUTATION_LAYERS:-skip_infra}"
+SCALE="${MUTATION_SCALE:-approx_fisher}"
+case "$MERGE" in slerp|linear|ties) ;; *) exit 2 ;; esac
+case "$LAYERS" in all|skip_infra|deep_only|top_k_layers) ;; *) exit 2 ;; esac
+case "$SCALE" in approx_fisher|param_std|uniform) ;; *) exit 2 ;; esac
 VARIANT="${CAPO_VARIANT:-original}"
 MODE="${EVOLUTION_MODE:-full}"
 REPEATS=6
 TRAIN_BATCH=64
 EVOLVE=True
 case "$VARIANT" in
-    A|B) [[ "$MODE" == full ]] || exit 2 ;;
+    A|B) [[ "$MODE/$MERGE/$LAYERS/$SCALE" == full/slerp/skip_infra/approx_fisher ]] || exit 2 ;;
     lite) REPEATS=1; TRAIN_BATCH=32 ;;
     original|reinforce|reinforce_baseline|direct|without_l3|local_b|without_l1|local_a|grpo|serial|separate) ;;
     *) echo "Invalid estimator"; exit 2 ;;
@@ -66,6 +72,9 @@ case "$MODE" in
     *) echo "Invalid evolution mode"; exit 2 ;;
 esac
 python3 -m marti.cli.commands.train --config-name CAPO_evo \
+    model_merge_method="$MERGE" \
+    perturbation_layer_selection="$LAYERS" \
+    perturbation_noise_scaling="$SCALE" \
     capo_variant="$VARIANT" \
     evolution_mode="$MODE" \
     evolution_enabled="$EVOLVE" \

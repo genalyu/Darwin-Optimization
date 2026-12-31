@@ -81,6 +81,7 @@ class MultiAgentController(BaseController):
                 populations_config=populations_config,
                 tokenizer=self.shared_tokenizer,
             )
+            self.evolution.merger.capture_initial(self.agent_list)
             print(f"[Evolution] Ecosystem initialized with {len(populations_config)} populations")
 
     def _init_agents_sequential(self):

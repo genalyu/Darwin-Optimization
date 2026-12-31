@@ -67,6 +67,11 @@ class GaussianPerturber:
         # Step 1: Select which parameters to perturb
         selected_keys = self._select_layers(merged_weights, fisher_accum)
 
+        if not selected_keys:
+            raise RuntimeError("empty mutation selection")
+        self.last_selection = dict(tensors=len(selected_keys),
+            elements=sum(merged_weights[k].numel() for k in selected_keys),
+            keys=sorted(selected_keys))
         # Step 2: Compute noise scale for each selected parameter
         noise_scales = self._compute_noise_scales(
             merged_weights, selected_keys, fisher_accum
